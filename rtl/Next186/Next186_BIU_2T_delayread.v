@@ -134,7 +134,9 @@ module BIU186_32bSync_2T_DelayRead(
 //	assign DOUT = split ? {RAM_DIN[7:0], exdata} : (RAM_DIN >> {ADDR[1:0], 3'b000}); 
 	assign RAM_DOUT = {DSWAP, DSWAP};
 	assign RAM_MREQ = iread || RAM_RD || RAM_WR;
-	assign RAM_ADDR = iread ? MIADDR : ADDR[20:2] + data_bound; 
+	// Precompute the increment independently of the late state decode.
+	wire [18:0] next_data_addr /* synthesis syn_keep = 1 */ = ADDR[20:2] + 19'd1;
+	assign RAM_ADDR = iread ? MIADDR : (data_bound ? next_data_addr : ADDR[20:2]); 
 	assign RAM_WMASK = data_bound ? {3'b000, RAM_WR} : {2'b00, WORD & RAM_WR, RAM_WR} << ADDR[1:0];
 
 	always @(*) begin
@@ -199,7 +201,7 @@ module BIU186_32bSync_2T_DelayRead(
 		rdi <= iread;
 		if(rdi) queue[rpos] <= RAM_DIN;
 		if(iread) begin
-			qsize <= {newqsize[4:2] + 1, newqsize[1:0]};
+			qsize <= {newqsize[4:2] + 3'd1, newqsize[1:0]};	// JSJ: sized constant (unsized in a concatenation is illegal)
 			piaddr <= MIADDR + 1;
 		end else begin
 			qsize <= newqsize;

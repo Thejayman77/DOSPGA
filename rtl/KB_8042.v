@@ -55,7 +55,11 @@
 //////////////////////////////////////////////////////////////////////////////////
 `timescale 1ns / 1ps
 
-module KB_Mouse_8042(
+module KB_Mouse_8042 #(parameter CLK_HZ=40500000)(
+`ifdef GW_USB_PROBE
+ input [23:0] usb_mouse_report,input usb_mouse_valid,output usb_mouse_ready,
+ input [63:0] usb_report,input usb_valid,output usb_ready,input usb_reset,output [2:0] usb_leds,
+`endif
     input CS,
 	 input WR,
     input cmd,			// 0x60 = data, 0x64 = cmd
@@ -85,6 +89,14 @@ module KB_Mouse_8042(
 	reg [7:0]cnt100us = 0; // single delay counter for both kb and mouse
 	reg wr_mouse = 1'b0;
 	reg wr_kb = 1'b0;
+`ifdef GW_USB_PROBE
+    // An IRQ hook may read port 60h before chaining to the BIOS, which reads
+    // it again. Match serial keyboard pacing instead of replacing the latch
+    // within a few CPU cycles and creating a second pending IRQ mid-handler.
+    // Hold off mouse refill too: a chained keyboard read would steal its byte.
+    localparam KB_REFILL_CYCLES = CLK_HZ / 1000;
+    reg [$clog2(KB_REFILL_CYCLES+1)-1:0] kb_refill_wait = 0;
+`endif
 	reg rd_kb = 1'b0;
 	reg rd_mouse = 1'b0;
 	reg OBF = 1'b0;
@@ -97,7 +109,19 @@ module KB_Mouse_8042(
 	wire kb_data_in_ready;
 	wire mouse_data_out_ready;
 	wire mouse_data_in_ready;
-	wire IBF = ((wr_kb | ~kb_data_in_ready) & ~cmdbyte[2]) | ((wr_mouse  | ~mouse_data_in_ready) & ~cmdbyte[3]);
+	wire IBF = ((
+`ifdef GW_USB_PROBE
+ 1'b0
+`else
+ wr_kb | ~kb_data_in_ready
+`endif
+ ) & ~cmdbyte[2]) | ((
+`ifdef GW_USB_PROBE
+ 1'b0
+`else
+ wr_mouse | ~mouse_data_in_ready
+`endif
+ ) & ~cmdbyte[3]);
 	wire kb_shift;
 	wire mouse_shift;
 	
@@ -105,6 +129,17 @@ module KB_Mouse_8042(
 	assign I_KB = cmdbyte[0] & OBF; 			// INT & OBF
 	assign I_MOUSE = cmdbyte[1] & MOBF; 	// INT2 & MOBF
 	
+`ifdef GW_USB_PROBE
+ wire virtual_cmd=CS && WR && !cmd && !wcfg && !next_mouse;
+ usb_legacy_keyboard virtual_keyboard(.clk(clk),.reset(usb_reset),
+ .report_valid(usb_valid),.report(usb_report),.report_ready(usb_ready),
+ .command_valid(virtual_cmd),.command(din),.rd(rd_kb),
+ .data(kb_data),.data_valid(kb_data_out_ready),.led_state(usb_leds));
+ assign kb_data_in_ready=1'b1;
+ assign kb_shift=1'b0;
+ assign PS2_CLK1_O=1'b1;
+ assign PS2_DATA1_O=1'b1;
+`else
 	PS2Interface Keyboard
 	(
 		.PS2_CLK_I(PS2_CLK1_I),
@@ -123,6 +158,16 @@ module KB_Mouse_8042(
 		.clk_sample(clkdiv128[7])
 	);
 
+`endif
+`ifdef GW_USB_PROBE
+ usb_legacy_mouse virtual_mouse(.clk(clk),.reset(usb_reset),
+ .report(usb_mouse_report),.report_valid(usb_mouse_valid),.report_ready(usb_mouse_ready),
+ .command_valid(CS && WR && !cmd && !wcfg && next_mouse),.command(din),
+ .rd(rd_mouse),.data(mouse_data),.data_valid(mouse_data_out_ready));
+ assign mouse_data_in_ready=1'b1;
+ assign mouse_shift=1'b0;
+ assign PS2_CLK2_O=1'b1;assign PS2_DATA2_O=1'b1;
+`else
 	PS2Interface Mouse
 	(
 		.PS2_CLK_I(PS2_CLK2_I),
@@ -140,12 +185,36 @@ module KB_Mouse_8042(
 		.data_shift(mouse_shift),
 		.clk_sample(clkdiv128[7])
 	);
+`endif
 	
 	always @(posedge clk) begin
+`ifdef GW_USB_PROBE
+        // Reset the controller as well as its virtual keyboard and mouse.
+        // Otherwise pending commands and unread bytes survive a system reset.
+        if (usb_reset) begin
+            CPU_RST <= 0;
+            cmdbyte <= 4'b1100;
+            wcfg <= 0; next_mouse <= 0; ctl_outb <= 0;
+            wr_data <= 0; s_data <= 0;
+            clkdiv128 <= 0; cnt100us <= 0;
+            wr_mouse <= 0; wr_kb <= 0; rd_kb <= 0; rd_mouse <= 0;
+            OBF <= 0; MOBF <= 0;
+            kb_refill_wait <= 0;
+        end else begin
+`endif
 		CPU_RST <= 0;
-		if(~kb_data_in_ready) wr_kb <= 1'b0;
+		`ifdef GW_USB_PROBE
+        wr_kb <= 1'b0;
+        if(kb_refill_wait != 0) kb_refill_wait <= kb_refill_wait - 1'b1;
+`else
+        if(~kb_data_in_ready) wr_kb <= 1'b0;
+`endif
 		if(~kb_data_out_ready) rd_kb <= 1'b0;
+`ifdef GW_USB_PROBE
+        wr_mouse<=0;
+`else
 		if(~mouse_data_in_ready) wr_mouse <= 0;
+`endif
 		if(~mouse_data_out_ready) rd_mouse <= 1'b0;
 
 		clkdiv128 <= clkdiv128[6:0] + 1'b1;
@@ -154,10 +223,18 @@ module KB_Mouse_8042(
 		
 		
 		if(~OBF & ~MOBF)
-			if(kb_data_out_ready & ~rd_kb & ~cmdbyte[2]) begin
+			if(kb_data_out_ready & ~rd_kb & ~cmdbyte[2]
+`ifdef GW_USB_PROBE
+                & (kb_refill_wait == 0)
+`endif
+            ) begin
 				OBF <= 1'b1;
 				s_data <= kb_data;
-			end else if(mouse_data_out_ready & ~rd_mouse & ~cmdbyte[3]) begin
+			end else if(mouse_data_out_ready & ~rd_mouse & ~cmdbyte[3]
+`ifdef GW_USB_PROBE
+                & (kb_refill_wait == 0)
+`endif
+            ) begin
 				MOBF <= 1'b1;
 				s_data <= mouse_data;
 			end
@@ -193,10 +270,16 @@ module KB_Mouse_8042(
 					if(!ctl_outb) begin
 						OBF <= 1'b0;
 						MOBF <= 1'b0;
+`ifdef GW_USB_PROBE
+                        if(OBF) kb_refill_wait <= KB_REFILL_CYCLES;
+`endif
 						rd_kb <= OBF;
 						rd_mouse <= MOBF;
 					end
 				end
+`ifdef GW_USB_PROBE
+        end
+`endif
 	end
 endmodule
 

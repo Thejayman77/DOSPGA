@@ -51,6 +51,7 @@ module unit186(
 		output [20:0]ADDR,
 		output [3:0]WMASK,
 		output [15:0]PORT_ADDR,
+		output [15:0]PORT_ADDR_1T,	// JSJ: see PORT_ADDR_1T below
 		output [3:0]SEG_ADDR,
 
 		input FAKE286,
@@ -128,31 +129,48 @@ module unit186(
 		endcase
 	
 
+		// JSJ: the core's outputs, through mc_slow in MC_CHECK simulations (a
+	// check that the cpu/* 2-cycle multicycle in the SDC is valid: see
+	// gowin/sim/mc_slow.v). PORT_ADDR_1T is the unmodified PORT_ADDR, for
+	// seg_map's read-back, the one consumer constrained at one cycle.
+	wire [20:0]CPU_ADDR_raw; wire [15:0]PORT_ADDR_raw, CPU_WDATA_raw, CPU_DOUT_raw; wire [20:0]CPU_IADDR_raw;
+	wire CPU_MREQ_raw, IORQ_raw, INTA_raw, WR_raw, WORD_raw, LOCK_raw, IFETCH_raw, FLUSH_raw, HALT_raw;
+	wire [2:0]ISIZE_raw;
+	assign PORT_ADDR_1T = PORT_ADDR_raw;
+`ifdef MC_CHECK
+	mc_slow #(21+16+16+16+21+1+1+1+1+1+1+1+1+1+3) mcs (.clk(CLK),
+		.raw ({CPU_ADDR_raw, PORT_ADDR_raw, CPU_WDATA_raw, CPU_DOUT_raw, CPU_IADDR_raw, CPU_MREQ_raw, IORQ_raw, INTA_raw, WR_raw, WORD_raw, LOCK_raw, IFETCH_raw, FLUSH_raw, HALT_raw, ISIZE_raw}),
+		.seen({CPU_ADDR,     PORT_ADDR,     CPU_WDATA,     CPU_DOUT,     CPU_IADDR,     CPU_MREQ,     IORQ,     INTA,     WR,     WORD,     LOCK,     IFETCH,     FLUSH,     HALT,     ISIZE}));
+`else
+	assign {CPU_ADDR, PORT_ADDR, CPU_WDATA, CPU_DOUT, CPU_IADDR, CPU_MREQ, IORQ, INTA, WR, WORD, LOCK, IFETCH, FLUSH, HALT, ISIZE} =
+	       {CPU_ADDR_raw, PORT_ADDR_raw, CPU_WDATA_raw, CPU_DOUT_raw, CPU_IADDR_raw, CPU_MREQ_raw, IORQ_raw, INTA_raw, WR_raw, WORD_raw, LOCK_raw, IFETCH_raw, FLUSH_raw, HALT_raw, ISIZE_raw};
+`endif
+
 	Next186_CPU cpu 
 	(
 		 .FAKE286(FAKE286),
-		 .ADDR(CPU_ADDR), 
-		 .PORT_ADDR(PORT_ADDR),
+		 .ADDR(CPU_ADDR_raw), 
+		 .PORT_ADDR(PORT_ADDR_raw),
 		 .DIN(IORQ | INTA ? INPORT : CPU_DIN), 
-		 .DOUT(CPU_WDATA),
-		 .POUT(CPU_DOUT),
+		 .DOUT(CPU_WDATA_raw),
+		 .POUT(CPU_DOUT_raw),
 		 .CLK(CLK), 
 		 .CE(CPU_CE), 
 		 .INTR(INTR), 
 		 .NMI(NMI), 
 		 .RST(RST), 
-		 .MREQ(CPU_MREQ), 
-		 .IORQ(IORQ), 
-		 .INTA(INTA), 
-		 .WR(WR), 
-		 .WORD(WORD), 
-		 .LOCK(LOCK), 
-		 .IADDR(CPU_IADDR), 
+		 .MREQ(CPU_MREQ_raw), 
+		 .IORQ(IORQ_raw), 
+		 .INTA(INTA_raw), 
+		 .WR(WR_raw), 
+		 .WORD(WORD_raw), 
+		 .LOCK(LOCK_raw), 
+		 .IADDR(CPU_IADDR_raw), 
 		 .INSTR(CPU_INSTR), 
-		 .IFETCH(IFETCH), 
-		 .FLUSH(FLUSH), 
-		 .ISIZE(ISIZE), 
-		 .HALT(HALT)
+		 .IFETCH(IFETCH_raw), 
+		 .FLUSH(FLUSH_raw), 
+		 .ISIZE(ISIZE_raw), 
+		 .HALT(HALT_raw)
    );
 	 
 

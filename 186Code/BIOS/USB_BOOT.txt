@@ -1,0 +1,52 @@
+USB BIOS boot candidate — 2026-11-18
+
+The normal BIOS probes the existing USB host/storage mailbox for up to five
+seconds (plus any bounded in-flight transport operation), then loads LBA0.
+A missing host, missing device, unsupported sector size/capacity, transport
+failure, missing 55AA signature or blank boot-code prefix falls back to SD.
+A valid-looking boot sector that itself cannot boot is not automatically
+recoverable by BIOS; unplug the stick to select SD on the next reset.
+
+SD remains BIOS disk80. USB boots as disk81 when SD is present, or disk80
+when SD is absent. The bootstrap passes the true USB disk number in DL.
+FreeDOS default DOS-order assignment keeps a recognized SD primary volume
+at C: and the USB primary at D:. Blank/unformatted SD cannot reserve C:.
+USB startup paths must follow the boot drive rather than hardcode C:.
+ke2046 also needs the prepared media loader fix in gowin/usb/boot/README.txt;
+BIOS numbering alone does not make that kernel select USB startup files. The initial USB path is read-only:
+INT13 AH00/01/02/08/15/41/42/48 are implemented; writes return write-protect.
+512-byte sectors and 32-bit LBAs only. CHS uses255 heads/63 sectors per track;
+EDD capacity is exact. Reads batch up to8 sectors per READ(10) in a4KiB
+RAM buffer; only fully verified batches are copied to the caller. This
+performance revision is not yet board-verified or flashed.
+Reads check complete ranges/buffer boundaries, count
+partial completion, and reject changed or absent device generations. Reset
+cannot silently adopt a replacement disk during a running OS session.
+
+The BIOS runs the shared DOS USB transport directly, with no DOS services.
+Its workspace is in F000:8000 below the ROM image and is initialized on each
+POST. The BIOS image remains16KiB; no FPGA-memory expansion or feature cuts.
+The optional BIOS continuity latch at027Eh tracks intervening mailbox work.
+A successful read clears it; subsequent reads reuse BOT state only while
+clean. Other-client commands, transport failures or reset force recovery.
+Hardware without the latch always resets transport at read boundaries.
+This does not support arbitrary interrupt-time interleaving of USB clients. Reentrant USB
+BIOS requests return Not Ready. A timeout does not submit over a busy mailbox.
+
+This is whole-disk legacy boot, not a GPT filesystem parser. A DOS-compatible
+MBR and an 80186-compatible boot sector/kernel are needed. FreeDOS FAT32's
+386-only LBA boot sector must not be used; the tested image uses the8086 CHS
+boot code with255/63 geometry. The128MiB test image disables FAT32 FSInfo
+updates, contains an8086 kernel/FreeCOM, and loads no resident USB disk driver.
+
+Tests: tools/asm/tests/test_usb_boot.py takes assembled BIOS and JWasm listing.
+It runs the actual code against the independent USB packet model, including
+four endpoint packet sizes, INT13 ABI/errors, changed-media races, and SD
+fallback. Optional disk-image and kernel paths exercise a real MBR+FreeDOS
+boot sector to the exact loaded kernel entry, not just mocked BIOS calls.
+
+Board verified 2026-11-18: prepared USBBOOT starts at D:, SD remains C:,
+both directories read correctly, and Ctrl-Alt-Delete preserves startup and
+both drive assignments. With USB removed, S1 also boots SD at C: with
+normal startup sound and mouse, confirmed on the board.
+Stable flash remains unchanged; this revision is loaded in SRAM only.

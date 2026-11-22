@@ -1,0 +1,19 @@
+2345248000 ps  phase 0 TX:   S F 4E 00E0 0E6F 0FE7FE F
+502338488000 ps  phase 0 TX:   S F 4E 00E0 0E6F 0FE7FE F
+1502324967000 ps  phase 0 TX:   D 095 07E                
+5000000000000 ps  host: lone CR
+5410777803000 ps  phase 1 TX:   D 095 07E                
+7819250921000 ps  phase 1 TX:   S F 4E 00E0 0E6F 0FE7FE F
+8319244160000 ps  phase 1 TX:   S F 4E 00E0 0E6F 0FE7FE F
+9319230640000 ps  phase 1 TX:   D 095 07E                
+10000086906000 ps  host: T 00E0 0E6F / P 020 / R
+11727703757000 ps  phase 2 TX:   S F 4E 00E0 0E6F 0FE7FE F
+12227696997000 ps  phase 2 TX:   S F 4E 00E0 0E6F 0FE7FE F
+13227683476000 ps  phase 2 TX:   D 095 07E                
+phase 0: 27999 bytes, 6 status lines, 1 dump headers
+phase 1: 35687 bytes, 3 status lines, 2 dump headers
+phase 2: 40446 bytes, 3 status lines, 1 dump headers
+bad stop bits 0
+trig_match 1 port 00e0 data 0e6f post 020, reset pulse 1, pll_m 12 psda 12
+FAIL
+gowin/sim/uart_link/tb_uart_link.v:108: $finish called at 15005825021170 (1ps)

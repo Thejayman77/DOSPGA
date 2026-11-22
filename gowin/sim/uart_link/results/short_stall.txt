@@ -1,0 +1,13 @@
+2345248000 ps  phase 0 TX:   S F 4E 00E0 0E6F 0FE7FE F
+502338488000 ps  phase 0 TX:   S F 4E 00E0 0E6F 0FE7FE F
+1000000000000 ps  host: lone CR
+1002331727000 ps  phase 1 TX:   S F 4E 00E0 0E6F 0FE7FE F
+2000086906000 ps  host: T 00E0 0E6F / P 020 / R
+phase 0: 108 bytes, 2 status lines, 0 dump headers
+phase 1: 54 bytes, 1 status lines, 0 dump headers
+phase 2: 0 bytes, 0 status lines, 0 dump headers
+bad stop bits 0, longest TX gap 2.001 s (incl. 2.001 s since the last byte)
+trig_match 1 port 00e0 data 0e6f post 020, reset pulse 1, pll_m 12 psda 12
+GAP CHECK: FAIL (longest gap 2.001 s, limit 1.000 s)
+FAIL
+gowin/sim/uart_link/tb_uart_link.v:129: $finish called at 3005825021170 (1ps)

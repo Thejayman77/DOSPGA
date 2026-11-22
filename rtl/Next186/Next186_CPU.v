@@ -88,7 +88,16 @@ module Next186_CPU(
 	 output FLUSH,
 	 output reg [2:0]ISIZE,
 	 output reg HALT
-    );
+    )
+	// JSJ: build the opcode decoder ICODE() as LUT logic, not block ROM.
+	// GowinSynthesis otherwise merges ICODE() and the ICODE1 register into a
+	// pROM clocked every cycle (CE tied high) from INSTR, plus a hold mux: its
+	// output toggles every clock although ICODE1 only changes on CE, and the
+	// toggles reach the core's outputs through paths that the 2-cycle CPU
+	// multicycle lets be ~2 clocks long. On the board that put glitches on
+	// the cache's address/request at an edge where nothing should change
+	// (split hit/miss decision; see gowin/nano20k/nano20k.sdc).
+	/* synthesis syn_romstyle = "logic" */;
 	
 // connections	
 	wire [15:0]RA;

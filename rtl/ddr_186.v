@@ -59,7 +59,7 @@
 /* ----------------- implemented ports -------------------
 0001 - BYTE write: bit01=ComSel (00=DCE, 01=EXT, 1x=HOST), bit2=Host reset, bit43=COM divider shift right bits
 	  
-0002 - 32 bit CPU data port R/W, lo first
+0002 - 32 bit CPU data port R/W, lo first (JSJ: DSP32 removed in Gowin builds, GW_NO_DSP32; 0002/0003 are DMA only)
 0003 - 32 bit CPU command port W
 		16'b00000cvvvvvvvvvv = set r/w pointer - 256 32bit integers, 1024 instructions. c=1 for code write, 0 for data read/write
 		16'b100wwwvvvvvvvvvv = run ip - 1024 instructions, 3 bit data window offs
@@ -87,6 +87,7 @@
 
 0378 - sound port: 8bit=Covox & DSS compatible, 16bit = stereo L+R - fifo sampled at 44100Hz
 		 bit4 of port 03DA is 1 when the sound queue is full. If it is 0, the queue may accept up to 1152 stereo samples (L + R), so 2304 16bit writes.
+		 (JSJ Gowin builds, GW_SNDFIFO_512: the queue holds 512 samples and bit4 means fewer than 64 free.)
 
 0379 - parallel port control: bit6 = 1 when DSS queue is full
 
@@ -143,13 +144,19 @@
 										18h: Line Compare Register (LCR)
 03B5, 03D5 - VGA CRT read/write data
 
-03f8-03ff - COM1 ports
+03f8-03ff - COM1 ports (JSJ: removed in Gowin builds, GW_NO_COM1; no pins on the Nano 20K)
+
+00E8 - JSJ (Gowin builds): WORD read only, video line-FIFO underrun count. Pixel-side reads
+		 that found the FIFO empty during the displayed line (the picture then repeats a
+		 word). 16 bit, wraps: compare two readings.
 */
 
 
 `timescale 1ns / 1ps
 
-module system (
+// MPU_BR_DIV: MPU-401 UART fixed divisor; clk_mpu / (2 * 16 * MPU_BR_DIV) must be
+// 31250 baud. Upstream 3 MHz clk_mpu -> 3; the Nano 20K passes clk_usb (48 MHz) -> 48.
+module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	input  clk_25, // VGA
 	input  clk_sdr, // SDRAM
 	input  CLK14745600, // RS232 clk
@@ -167,9 +174,15 @@ module system (
 
 	output [3:0]sdr_n_CS_WE_RAS_CAS,
 	output [1:0]sdr_BA,
+`ifdef GW_SDRAM32	// JSJ: Tang Nano 20K in-package 32-bit SDRAM (gowin/rtl/gw_sdram32.v)
+	output [10:0]sdr_ADDR,
+	inout [31:0]sdr_DATA,
+	output [3:0]sdr_DQM,
+`else
 	output [12:0]sdr_ADDR,
 	inout [15:0]sdr_DATA,
 	output [1:0]sdr_DQM,
+`endif
 
 	output reg [5:0]VGA_R,
 	output reg [5:0]VGA_G,
@@ -204,6 +217,14 @@ module system (
 	output AUD_R,
 	output [15:0] LAUDIO,
 	output [15:0] RAUDIO,
+`ifdef GW_USB_STORAGE
+ output usb_storage_read,usb_storage_write,output [3:0] usb_storage_addr,
+ output [15:0] usb_storage_wdata,input [15:0] usb_storage_rdata,
+`endif
+`ifdef GW_USB_PROBE
+ input [23:0] usb_mouse_report,input usb_mouse_valid,output usb_mouse_ready,
+ input [63:0] usb_kbd_report,input usb_kbd_valid,output usb_kbd_ready,output [2:0] usb_kbd_leds,
+`endif
 	input PS2_CLK1_I,
 	output PS2_CLK1_O,
 	input PS2_CLK2_I,
@@ -232,6 +253,44 @@ module system (
 	input [15:0] BIOS_DIN,
 	input BIOS_WR,
 	output BIOS_REQ
+`ifdef GW_WBCHECK	// JSJ: write-back -> refill checker status (gowin/rtl/gw_wbcheck.v)
+	,output wbc_mis, wbc_cleared,
+	output [9:0] wbc_mis_line,
+	output [23:0] wbc_n_wb, wbc_n_cmp, wbc_n_mis, wbc_n_noref, wbc_n_inv, wbc_n_bad,
+	output wbc_report_ready, output [191:0] wbc_report, output [127:0] wbc_wr_report
+`ifdef GW_WBPATH
+ ,output wpath_ready,output [255:0] wpath_report
+`endif
+`endif
+`ifdef GW_DEBUG	// JSJ: debug taps for the board's on-screen debug strip
+	,output reg [15:0] dbg_port = 0,	// port of the last OUT
+	output reg [15:0] dbg_data = 0,	// data of the last OUT
+	output reg  [7:0] dbg_outs = 0,	// OUT count
+	output     [20:0] dbg_addr,		// CPU memory address
+	output            dbg_fifostart,	// VGA FIFO has started (video timing enabled)
+	input             BIOS_CLR,		// JSJ: BIOS_WR bursts go to word {BIOS_ADDR_X, BIOS_ADDR}, no base (RAM clear)
+	input       [4:0] BIOS_ADDR_X,
+	output            dbg_cpu_ce,	// CPU bus taps for the board's trace recorder
+	output            dbg_mem_ce,	// memory-interface clock enable (cache_ce & io_ready)
+	output      [3:0] dbg_wmask,	// memory byte write mask (0 = read)
+	output            dbg_mreq,
+	output            dbg_iorq,
+	output            dbg_wr,
+	output     [31:0] dbg_din,		// memory read data into the CPU
+	output     [31:0] dbg_dout,		// memory write data from the CPU
+	output     [15:0] dbg_port_addr,
+	output     [15:0] dbg_cpu_dout,	// I/O write data
+	output      [2:0] dbg_cstate,	// cache controller STATE
+	output            dbg_cenb,		// cache CPU-port RAM enable (mmreq && hit && st0)
+	output            dbg_cache_ce,	// cache controller's ce output
+	output     [23:0] dbg_cvec,		// cache controller internals (cycle trace)
+	output     [24:0] dbg_cmaddr,
+	output      [6:0] dbg_sdr,		// {sys_cmd_ack, crw, rd valid, wr valid, BIOS_WR, nop}
+	output     [15:0] dbg_port_in,	// I/O read data into the CPU (its INPORT)
+	output     [55:0] dbg_dvec,		// cache data path (cycle trace, J mode)
+	input      [10:0] dbg_scr_addr,	// rendered text screen: cell (row*80+col), clk_25
+	output reg [15:0] dbg_scr_q		// {attr, char} as the text pipeline displayed it
+`endif
     );
 
 	localparam BIOS_BASE = 20'h57000;
@@ -245,6 +304,7 @@ module system (
 	wire [31:0] DOUT;
 	wire [15:0]CPU_DOUT;
 	wire [15:0]PORT_ADDR;
+	wire [15:0]PORT_ADDR_1T;	// JSJ: PORT_ADDR for seg_map's 1-cycle read-back (see unit186)
 	wire [31:0] DRAM_dout;
 	wire [20:0] ADDR;
 	wire LOCK;
@@ -270,7 +330,21 @@ module system (
 	wire AlmostFull;
 	wire AlmostEmpty;
 	wire CPU_CE;	// CPU clock enable
+`ifdef GW_DEBUG
+	always @(posedge clk_cpu) if (IORQ && CPU_CE && WR) begin
+		dbg_port <= PORT_ADDR; dbg_data <= CPU_DOUT; dbg_outs <= dbg_outs + 1'd1;
+	end
+	assign dbg_addr = ADDR;
+	assign dbg_fifostart = FifoStart;
+	assign dbg_cpu_ce = CPU_CE; assign dbg_mreq = MREQ; assign dbg_iorq = IORQ; assign dbg_wr = WR;
+	assign dbg_wmask = RAM_WMASK;
+	assign dbg_din = DRAM_dout; assign dbg_dout = DOUT; assign dbg_port_addr = PORT_ADDR; assign dbg_cpu_dout = CPU_DOUT;
+`endif
 	wire CE;
+`ifdef GW_DEBUG
+	assign dbg_mem_ce = CE;
+	assign dbg_cache_ce = cache_ce;
+`endif
 	wire CE_186;
 	wire cache_ce;
 	wire io_ready;
@@ -295,8 +369,19 @@ module system (
 	wire JOYSTICK = PORT_ADDR[15:4] == 12'h020; // 0x200-0x20f
 	wire PARALLEL_PORT = PORT_ADDR[15:0] == 16'h0378;
 	wire PARALLEL_PORT_CTL = PORT_ADDR[15:0] == 16'h0379;
-	wire CPU32_PORT = PORT_ADDR[15:1] == (16'h0002 >> 1); // port 1 for data and 3 for instructions
+`ifdef GW_NO_DSP32
+	wire CPU32_PORT = 1'b0;	// JSJ: DSP32 removed; ports 2/3 belong to the DMA controller
+`elsif GW_SB_DMA
+	wire CPU32_PORT = WORD && PORT_ADDR[15:1] == (16'h0002 >> 1);
+`else
+	wire CPU32_PORT = PORT_ADDR[15:1] == (16'h0002 >> 1);
+`endif
+// CPU32 word interface; byte ports 2/3 belong to DMA when enabled.
+`ifdef GW_NO_COM1
+	wire COM1_PORT = 1'b0;	// JSJ: no COM1; 3F8-3FF are unmapped (read 0)
+`else
 	wire COM1_PORT = PORT_ADDR[15:3] == (16'h03f8 >> 3);
+`endif
 	wire OPL2_PORT = PORT_ADDR[15:1] == (16'h0388 >> 1); // 0x388 .. 0x389
 	wire NMI_IORQ_PORT = PORT_ADDR[15:1] == (16'h0006 >> 1); // 6, 7
 	wire MPU_PORT = PORT_ADDR[15:1] == (16'h0330 >> 1); // 0x330, 0x331
@@ -317,6 +402,17 @@ module system (
 	wire [7:0]VGA_CRT_DATA;
 	wire [7:0]VGA_SC_DATA;
 	wire [7:0]VGA_GC_DATA;
+`ifdef GW_USB_STORAGE
+ // Word registers; only data port 0278h also accepts byte/string I/O.
+ wire usb_storage_sel=(WORD || PORT_ADDR[4:0]==5'h18) && PORT_ADDR[15:5]==11'h013 && !PORT_ADDR[0];
+ assign usb_storage_addr=PORT_ADDR[4:1];
+ assign usb_storage_wdata=CPU_DOUT;
+ assign usb_storage_write=IORQ && CPU_CE && WR && usb_storage_sel;
+ assign usb_storage_read=IORQ && CPU_CE && !WR && usb_storage_sel;
+ wire [15:0] usb_storage_in=usb_storage_sel?usb_storage_rdata:16'b0;
+`else
+ wire [15:0] usb_storage_in=0;
+`endif
 	wire [15:0]PORT_IN;
 	wire [7:0]TIMER_DOUT;
 	wire [7:0]KB_DOUT;
@@ -330,6 +426,38 @@ module system (
 	wire cpu32_halt;
 
 	reg [1:0]cntrl0_user_command_register = 0;
+	reg cntrl0_src = 0;	// JSJ: 1 = the command 01 comes from the cache write-back branch (GW_WBCHECK)
+`ifdef GW_WBCHECK
+	// JSJ: lane-2 bit-5 tracker (gowin/rtl/gw_wbcheck.v). Freeze on accepted OUTs to port E0
+	// (IORQ & CPU_CE & WR, as the other I/O devices); readout: OUT E4 selects a word, IN E4 reads it.
+	wire wbc_e0 = IORQ && CPU_CE && WR && PORT_ADDR == 16'h00e0;
+	wire wbc_fail = wbc_e0 && (CPU_DOUT == 16'h0bf0 || CPU_DOUT == 16'h0bad || CPU_DOUT == 16'h0e6e || CPU_DOUT == 16'h0e7e);
+	reg [15:0] wbc_cap_sel = 16'h8000;
+	always @(posedge clk_cpu) if (IORQ && CPU_CE && WR && PORT_ADDR == 16'h00e4) wbc_cap_sel <= CPU_DOUT;
+	wire [15:0] wbc_cap_q;
+ wire report_own;
+ wire [15:0] report_sel;
+ wire [15:0] wbc_selected = report_own ? report_sel : wbc_cap_sel;
+ gw_fail_report fail_report(.clk(clk_cpu), .e0(wbc_e0), .data(CPU_DOUT),
+  .cap_q(wbc_cap_q), .own(report_own), .cap_sel(report_sel),
+  .ready(wbc_report_ready), .report(wbc_report));
+	wire wbc_p_v;			// cache port-A write-back observation (cache_controller.sv)
+	wire [3:0] wbc_p_idx;
+	wire [31:0] wbc_p_dw;
+`ifdef GW_WBPATH
+ wire [34:0]wpath_pattern;wire wpath_v,wpath_half,wpath_unsafe;wire [3:0] wpath_idx;wire [31:0] wpath_dw;
+`endif
+	wire [15:0] wbc_cap_in = {16{PORT_ADDR == 16'h00e4}} &
+`ifdef GW_WBPATH
+  (wbc_cap_sel[15:4]==12'h900 ? wpath_report[(15-wbc_cap_sel[3:0])*16 +: 16] : wbc_cap_q);
+`else
+  wbc_cap_q;
+`endif
+`else
+	wire [15:0] wbc_cap_in = 16'h0000;
+`endif
+	wire [15:0] vga_unr_in;	// JSJ: video FIFO underrun count readout (00E8h), driven at vga_fifo
+	wire vga_fifo_empty;		// JSJ: line FIFO read-side empty (Gowin fifo only)
 	reg [16:0]vga_addr = 0;
 	reg [16:0]vga_addr_r;
 	reg s_prog_full;
@@ -353,6 +481,16 @@ module system (
 	reg [5:0]flashcount = 0;
 	wire [5:0]char_row;
 	wire [3:0]char_ln;
+	// JSJ: declarations moved up from below, ahead of their first use (Icarus rejects use-before-declaration)
+	reg [1:0]vga13_s;
+	wire [1:0]modecompreq;
+	reg [1:0]half_s;
+	reg [1:0]vgatext_s;
+	wire [9:0]vde;      // vertical display end
+	wire [9:0]vblank_start; // vertical blank start
+	wire [9:0]vtotal;
+	wire [9:0]vde_adj = vtotal>vde ? vde : vtotal - 1'd1;
+	reg [7:0] mpu_data;
 	wire [11:0]charcount = (({char_row, 4'b0000} + {char_row, 6'b000000}) >> half_s[1]) + (half_s[1] ? hcount_pan[10:4] : hcount_pan[10:3]);
 	wire [31:0]fifo_dout32;
 	wire [15:0]fifo_dout = ((modecompreq == 2'b01 | (vgatext_s[1] & half_s[1])) ? hcount_pan[4] : (vgatext_s[1] | modecompreq[1]) ? hcount_pan[3] : vga13_s[1] ? hcount_pan[2] : hcount_pan[1]) ? fifo_dout32[31:16] : fifo_dout32[15:0];
@@ -391,7 +529,6 @@ module system (
 	wire vgatextreq;
 	wire vga13req;
 	wire planarreq;
-	wire [1:0]modecompreq;
 	wire halfreq;
 	wire oncursor;
 	wire [4:0]crs[1:0];
@@ -404,9 +541,6 @@ module system (
 	wire [2:0]pxindex = half_s[1] ? (-hcount_pan[3:0]) >> 1 : -hcount_pan[2:0];
 
 	reg [1:0]planar_s; // synced to CPU clock
-	reg [1:0]half_s;
-	reg [1:0]vgatext_s;
-	reg [1:0]vga13_s;
 	reg [1:0]ppm_s;
 	reg [1:0]vgaflash_s;
 
@@ -477,12 +611,9 @@ module system (
 	wire [7:0]vga_offset;
 	wire ppmreq;        // pixel panning mode
 	wire [9:0]lcr;      // line compare register
-	wire [9:0]vde;      // vertical display end
-	wire [9:0]vblank_start; // vertical blank start
-	wire [9:0]vtotal;
-	wire [9:0]vde_adj = vtotal>vde ? vde : vtotal - 1'd1;
 	wire sdon = s_displ_on[18+vgatext_s[1]] & (vcount <= vde_adj);
 	wire vga_in_cache;
+	wire [17:0] vga_ddr_row_col_adr;	// JSJ: declared before first use (cache_ctl below); Gowin made it an implicit 1-bit net
 
 // Com interface
 	reg [1:0]ComSel = 2'b00; // 00:COM1=RS232_DCE, 01: COM1=RS232_EXT, 1x: COM1=RS232_HOST
@@ -494,8 +625,32 @@ module system (
 	reg [1:0]COMBRShift = 2'b00; 
 	
 // SD interface
-	reg [7:0]SDI;
-	assign SD_DI = CPU_DOUT[7];
+	// JSJ: explicitly timed SPI bit transfer. Each enabled byte OUT to 3DAh
+	// latches MOSI = CPU_DOUT[7] and starts one bit: SCK low for SD_HALF
+	// clk_cpu cycles (MOSI setup), high for SD_HALF cycles (MOSI held), MISO
+	// (two sync flops) shifted into SDI at the end of the high phase, then SCK
+	// low and done. While sd_busy the CPU is stalled through io_ready (as for
+	// the OPL2 wait states), so the next bit, a chip-select change or the IN
+	// of SDI can only follow a completed bit. Word OUT 3DAh: chip select
+	// (no clock). Reset (rstcount, which does not need CPU_CE) clears it all.
+	// SD_HALF = 51 at 40.5 MHz: 102 cycles per bit = 397 kHz, inside the
+	// 400 kHz card-initialization limit. BIOS selects 5.0625 MHz only after
+	// successful init. Word OUT 5240h/5241h: slow/fast, with CS deasserted.
+	// Ordinary CS writes preserve speed; reset always returns to slow.
+`ifdef SIM_SD_FAST
+	localparam SD_INIT_HALF = 4;	// RTL simulation only (SDFAST=1): BIOS logic tests, not timing
+`else
+	localparam SD_INIT_HALF = 51;
+`endif
+	reg       sd_fast = 1'b0;
+	wire [6:0] sd_half = sd_fast ? 7'd4 : SD_INIT_HALF;
+	reg [7:0]SDI = 8'hff;
+	reg       sd_busy = 1'b0;
+	reg       sd_hi = 1'b0;
+	reg [6:0] sd_cnt = 7'd0;
+	reg       sd_mosi = 1'b1;
+	reg [1:0] sd_do_s = 2'b11;
+	assign SD_DI = sd_mosi;
 	
 // GPIO interface
 	reg [7:0]GPIOState = 8'h00;
@@ -511,6 +666,49 @@ module system (
 	wire i2cackerr;
 
 	
+// JSJ: optional cache-coherent DMA1 playback, no broad compatibility claim.
+`ifdef GW_SB_DMA
+    wire sb_sel = PORT_ADDR[15:4] == 12'h022;
+    wire [7:0] sb_data;
+    wire signed [15:0] sb_pcm;
+    wire sb_irq,sb_drq,dma_req,dma_ack;
+    wire [23:0] dma_addr;
+    wire [7:0] dma_sample,dma_port_data;
+    wire dma_sel=!WORD && (PORT_ADDR==2 || PORT_ADDR==3 ||
+       (PORT_ADDR>=8 && PORT_ADDR<=15) || PORT_ADDR==16'h83);
+    sb_dsp_dma #(.CPU_HZ(AUDIO_CPU_HZ)) sb_dma(
+        .clk(clk_cpu),.reset(!rstcount[18]),
+        .io_wr(IORQ && CPU_CE && sb_sel && WR && !WORD),
+        .io_rd(IORQ && CPU_CE && sb_sel && !WR && !WORD),
+        .port_offset(PORT_ADDR[3:0]),.din(CPU_DOUT[7:0]),
+        .dout(sb_data),.pcm(sb_pcm),.unsupported(),
+        .drq(sb_drq),.dma_ack(dma_ack),.dma_data(dma_sample),.irq(sb_irq));
+    dma8237_ch1 dma1(.clk(clk_cpu),.reset(!rstcount[18]),
+        .io_wr(IORQ && CPU_CE && dma_sel && WR),.io_rd(IORQ && CPU_CE && dma_sel && !WR),
+        .port(PORT_ADDR[7:0]),.din(CPU_DOUT[7:0]),.dout(dma_port_data),
+        .drq(sb_drq),.req(dma_req),.address(dma_addr),.ack(dma_ack));
+`else
+    wire sb_irq=1'b0,dma_sel=1'b0;
+    wire [7:0] dma_port_data=0;
+// Direct-DAC-only bring-up.
+
+`ifdef GW_SB_DIRECT
+    wire sb_sel = PORT_ADDR[15:4] == 12'h022;
+    wire [7:0] sb_data;
+    wire signed [15:0] sb_pcm;
+    sb_dsp_direct sb_direct(
+        .clk(clk_cpu),.reset(!rstcount[18]),
+        .io_wr(IORQ && CPU_CE && sb_sel && WR && !WORD),
+        .io_rd(IORQ && CPU_CE && sb_sel && !WR && !WORD),
+        .port_offset(PORT_ADDR[3:0]),.din(CPU_DOUT[7:0]),
+        .dout(sb_data),.pcm(sb_pcm),.unsupported());
+`else
+    wire sb_sel = 1'b0;
+    wire [7:0] sb_data = 0;
+    wire signed [15:0] sb_pcm = 0;
+`endif
+`endif
+
 // opl3 interface
     wire [7:0]opl32_data;
     wire [15:0]opl3left;
@@ -524,6 +722,8 @@ module system (
 	assign frame_on = s_displ_on[17+vgatext_s[1]];
 	
 	assign PORT_IN[15:8] = 
+		usb_storage_in[15:8] | wbc_cap_in[15:8] |	// JSJ: GW_WBCHECK capture readout (0 otherwise)
+		vga_unr_in[15:8] |
 		({8{MEMORY_MAP}} & {7'b0000000, memmap[8]}) |
 		({8{INPUT_STATUS_OE}} & SDI) |
 		({8{CPU32_PORT}} & cpu32_data[15:8]) | 
@@ -532,13 +732,15 @@ module system (
 		({8{IDE_PORT0 | IDE_PORT1}} & IDE_DAT_I[15:8]);
 
 	assign PORT_IN[7:0] = //INPUT_STATUS_OE ? {2'b1x, cpu32_halt, sq_full, vblnk, s_RS232_HOST_RXD, s_RS232_DCE_RXD, hblnk | vblnk} : CPU32_PORT ? cpu32_data[7:0] : slowportdata;
+							 usb_storage_in[7:0] | wbc_cap_in[7:0] |	// JSJ: GW_WBCHECK capture readout (0 otherwise)
+							 vga_unr_in[7:0] |
 							 ({8{VGA_DAC_OE}} & VGA_DAC_DATA) |
 							 ({8{VGA_FONT_OE}}& VGA_FONT_DATA) |
 							 ({8{KB_OE}} & KB_DOUT) |
 							 ({8{SPEAKER_PORT}} & {6'd0, speaker_on}) |
 							 ({8{INPUT_STATUS_OE}} & {1'b1, i2cack, cpu32_halt, sq_full, vblnk, i2cackerr, s_RS232_DCE_RXD, hblnk | vblnk}) | 
 							 ({8{VGA_CRT_OE}} & VGA_CRT_DATA) | 
-							 ({8{MEMORY_MAP}} & {memmap[7:0]}) |
+							 ({8{MEMORY_MAP && !dma_sel}} & {memmap[7:0]}) |
 							 ({8{TIMER_OE}} & TIMER_DOUT) |
 							 ({8{PIC_OE}} & PIC_DOUT) |
 							 ({8{VGA_SC}} & VGA_SC_DATA) |
@@ -547,6 +749,8 @@ module system (
 							 ({8{PARALLEL_PORT_CTL}} & {1'bx, dss_full, 6'bxxxxxx}) |
 							 ({8{CPU32_PORT}} & cpu32_data[7:0]) | 
 							 ({8{COM1_PORT}} & COM1_DOUT) | 
+							 ({8{sb_sel}} & sb_data) |
+                             ({8{dma_sel}} & dma_port_data) |
 							 ({8{OPL2_PORT}} & opl32_data)  |
 							 ({8{MPU_PORT}} & mpu_data) |
 							 ({8{CGA_CL}} & CGA_CL_DATA) |
@@ -557,6 +761,54 @@ module system (
 	reg [15:0] BIOS_data;
 	reg        BIOS_data_valid;
 
+`ifdef GW_SDRAM32
+	SDRAM_32bit SDR
+	(
+		.sys_CLK(clk_sdr),
+		.reset(1'b0),
+		.rd_lat(1'b0),		// capture at CL+1 (verified by gowin/sdram_test)
+		.init_done(),
+		.dbg_stream(1'b0),
+		.dbg_beat_valid(),
+		.dbg_beat(),
+		.sys_CMD(cntrl0_user_command_register),
+		.sys_ADDR(sdraddr[22:0]),
+		.sys_DIN(BIOS_data_valid ? BIOS_data : cntrl0_user_input_data),
+		.sys_DOUT(sys_DOUT),
+		.sys_rd_data_valid(sys_rd_data_valid),
+		.sys_wr_data_valid(sys_wr_data_valid),
+		.sys_cmd_ack(sys_cmd_ack),
+		.sdr_CKE(),
+		.sdr_nCS(sdr_n_CS_WE_RAS_CAS[3]),
+		.sdr_nWE(sdr_n_CS_WE_RAS_CAS[2]),
+		.sdr_nRAS(sdr_n_CS_WE_RAS_CAS[1]),
+		.sdr_nCAS(sdr_n_CS_WE_RAS_CAS[0]),
+		.sdr_BA(sdr_BA),
+		.sdr_A(sdr_ADDR),
+		.sdr_DQ(sdr_DATA),
+		.sdr_DQM(sdr_DQM)
+`ifdef GW_WBCHECK
+		,.sys_src(cntrl0_src),
+		.wbc_mis(wbc_mis), .wbc_cleared(wbc_cleared), .wbc_mis_line(wbc_mis_line),
+		.wbc_n_wb(wbc_n_wb), .wbc_n_cmp(wbc_n_cmp), .wbc_n_mis(wbc_n_mis), .wbc_n_noref(wbc_n_noref),
+		.wbc_n_inv(wbc_n_inv), .wbc_n_bad(wbc_n_bad),
+		.wbc_mark_fail(wbc_fail), .wbc_cap_sel(wbc_selected), .wbc_cap_q(wbc_cap_q),
+		.wbc_p_v(wbc_p_v), .wbc_p_idx(wbc_p_idx), .wbc_p_dw(wbc_p_dw)
+`ifdef GW_WBPATH
+ ,.wpath_pattern(wpath_pattern),.wpath_v(wpath_v),.wpath_half(wpath_half),.wpath_idx(wpath_idx),.wpath_dw(wpath_dw),.wpath_unsafe(wpath_unsafe),
+ .wpath_ready(
+`ifndef GW_CACHE_SHADOW
+ wpath_ready
+`endif
+ ),.wpath_report(
+`ifndef GW_CACHE_SHADOW
+ wpath_report
+`endif
+ )
+`endif
+`endif
+	);
+`else
 	SDRAM_16bit SDR
 	(
 		.sys_CLK(clk_sdr),				// clock
@@ -574,6 +826,7 @@ module system (
 		.sdr_DATA(sdr_DATA),				// SDRAM data
 		.sdr_DQM(sdr_DQM)					// SDRAM DQM
 	);
+`endif
 
 
 //	reg [4:0] vga32bytecount = 5'b0;
@@ -611,8 +864,40 @@ module system (
 	  .wrreq(!crw && sys_rd_data_valid && !col_counter[4]), // input wrreq
 	  .rdreq(vrden), // input rdreq
 	  .q(fifo_dout32), // output [31 : 0] dout
+`ifdef GW_SDRAM32
+	  .rdempty(vga_fifo_empty),
+`endif
 	  .wrusedw(fifo_wr_used_words) // output [8:0]
 	);
+
+`ifdef GW_SDRAM32
+	// JSJ: line-FIFO underrun counter (HDMI audit H3; diagnostic, no effect on video).
+	// Counts pixel-data reads (not the end-of-line flush) that find the FIFO empty
+	// during the displayed line; the FIFO then holds its last word. Gray-coded in
+	// clk_25 so the 2-FF crossing into clk_cpu is safe; read as binary at 00E8h.
+	reg [15:0] vga_unr_bin = 16'd0;
+	reg [15:0] vga_unr_gray = 16'd0;
+	wire [15:0] vga_unr_next = vga_unr_bin + 16'd1;
+	always @(posedge clk_25)
+		if (vrden && vga_fifo_empty && (vrdon || exline[3]) && !vblnk) begin
+			vga_unr_bin <= vga_unr_next;
+			vga_unr_gray <= vga_unr_next ^ (vga_unr_next >> 1);
+		end
+	wire [15:0] vga_unr_gray_c;
+	gw_sync #(16) vga_unr_sync (.clk(clk_cpu), .d(vga_unr_gray), .q(vga_unr_gray_c));
+	function [15:0] vga_unr_g2b(input [15:0] g);
+		integer k;
+		begin
+			vga_unr_g2b[15] = g[15];
+			for (k = 14; k >= 0; k = k - 1) vga_unr_g2b[k] = vga_unr_g2b[k+1] ^ g[k];
+		end
+	endfunction
+	reg [15:0] vga_unr_c = 16'd0;
+	always @(posedge clk_cpu) vga_unr_c <= vga_unr_g2b(vga_unr_gray_c);
+	assign vga_unr_in = {16{PORT_ADDR == 16'h00e8}} & vga_unr_c;
+`else
+	assign vga_unr_in = 16'h0000;
+`endif
 
 	VGA_DAC dac 
 	(
@@ -723,17 +1008,37 @@ module system (
 		.q_b(VGA_FONT_DATA) // output [7 : 0] doutb
 	);
 
-	assign CE = cache_ce & io_ready;
+`ifdef GW_SB_DMA
+    wire [24:0] cache_bus_addr;
+    wire [31:0] cache_bus_din,cpu_bus_dout;
+    wire cache_bus_req,cache_bus_ready;
+    wire [3:0] cache_bus_mask;
+    cache_read_arbiter dma_arb(.clk(clk_cpu),.reset(!rstcount[18]),.io_ready(io_ready),.locked(LOCK),
+      .cpu_addr({memmap_mux,ADDR[15:0]}),.cpu_wdata(DOUT),.cpu_req(MREQ),.cpu_mask(RAM_WMASK),
+      .cpu_ce(CE),.cpu_rdata(cpu_bus_dout),
+      .cache_addr(cache_bus_addr),.cache_wdata(cache_bus_din),.cache_req(cache_bus_req),
+      .cache_mask(cache_bus_mask),.cache_ready(cache_bus_ready),.cache_ce(cache_ce),.cache_rdata(DRAM_dout),
+      .dma_req(dma_req),.dma_addr(dma_addr),.dma_ack(dma_ack),.dma_data(dma_sample));
+`else
+    wire [24:0] cache_bus_addr={memmap_mux,ADDR[15:0]};
+    wire [31:0] cache_bus_din=DOUT,cpu_bus_dout=DRAM_dout;
+    wire cache_bus_req=MREQ,cache_bus_ready=io_ready;
+    wire [3:0] cache_bus_mask=RAM_WMASK;
+    assign CE = cache_ce & io_ready;
+`endif
 
 	cache_controller cache_ctl 
 	(
 		.clk(clk_cpu), 
-		.addr({memmap_mux, ADDR[15:0]}),
+		.addr(cache_bus_addr),
 		.dout(DRAM_dout), 
-		.din(DOUT), 
-		.mreq(MREQ), 
-		.wmask(RAM_WMASK),
+		.din(cache_bus_din), 
+		.mreq(cache_bus_req), 
+		.wmask(cache_bus_mask),
 		.ce(cache_ce),
+		// Hold the delayed BIU request for every external stall, including
+		// OPL/Tandy waits as well as SD. Same ready as the CPU clock enable.
+		.ext_ready(cache_bus_ready),
 		.cpu_speed(cpu_speed),
 
 		.vga_addr({vga_ddr_row_col_adr, 2'b00}),
@@ -747,6 +1052,19 @@ module system (
 		.hiaddr(cache_hi_addr),
 		.cache_write_data(crw && sys_rd_data_valid), // read DDR, write to cache
 		.cache_read_data(crw && sys_wr_data_valid)
+`ifdef GW_DEBUG
+		,.gdbg_state(dbg_cstate), .gdbg_enb(dbg_cenb), .gdbg_vec(dbg_cvec), .gdbg_maddr(dbg_cmaddr), .gdbg_dvec(dbg_dvec)
+`endif
+`ifdef GW_WBCHECK
+		,.wbp_v(wbc_p_v), .wbp_idx(wbc_p_idx), .wbp_dw(wbc_p_dw),
+ .wc_e0(wbc_e0), .wc_data(CPU_DOUT), .wc_report(wbc_wr_report)
+`ifdef GW_CACHE_SHADOW
+ ,.shadow_ready(wpath_ready),.shadow_report(wpath_report)
+`endif
+`ifdef GW_WBPATH
+ ,.wpath_pattern(wpath_pattern),.wpath_v(wpath_v),.wpath_half(wpath_half),.wpath_idx(wpath_idx),.wpath_dw(wpath_dw),.wpath_unsafe(wpath_unsafe)
+`endif
+`endif
 	);
 
 	wire I_KB;
@@ -763,6 +1081,10 @@ module system (
 		 .I_KB(I_KB), 
 		 .I_MOUSE(I_MOUSE), 
 		 .CPU_RST(KB_RST), 
+`ifdef GW_USB_PROBE
+ .usb_mouse_report(usb_mouse_report),.usb_mouse_valid(usb_mouse_valid),.usb_mouse_ready(usb_mouse_ready),
+ .usb_report(usb_kbd_report),.usb_valid(usb_kbd_valid),.usb_ready(usb_kbd_ready),.usb_leds(usb_kbd_leds),.usb_reset(!rstcount[18]),
+`endif
 		 .PS2_CLK1_I(PS2_CLK1_I),
 		 .PS2_CLK1_O(PS2_CLK1_O),
 		 .PS2_CLK2_I(PS2_CLK2_I),
@@ -790,7 +1112,7 @@ module system (
 		 .clk(clk_cpu), 
 		 .INT(INT), 
 		 .IACK(INTA & CPU_CE), 
-		 .I({I_COM1, IDE_INT, I_MOUSE, RTCEND, I_KB, timer_int})
+		 .I({sb_irq, I_COM1, IDE_INT, I_MOUSE, RTCEND, I_KB, timer_int})
     );
 
 	wire [3:0]seg_addr;
@@ -799,9 +1121,10 @@ module system (
 	(
 		 .FAKE286(fake286),
 		 .INPORT(INTA ? {8'h00, PIC_IVECT} : PORT_IN), 
-		 .DIN(DRAM_dout), 
+		 .DIN(cpu_bus_dout), 
 		 .CPU_DOUT(CPU_DOUT),
 		 .PORT_ADDR(PORT_ADDR),
+		 .PORT_ADDR_1T(PORT_ADDR_1T),
 		 .SEG_ADDR(seg_addr),
 		 .DOUT(DOUT), 
 		 .ADDR(ADDR), 
@@ -838,7 +1161,7 @@ module system (
 	seg_map seg_mapper 
 	(
 		 .CLK(clk_cpu),
-		 .cpuaddr(PORT_ADDR[3:0]), 
+		 .cpuaddr(PORT_ADDR_1T[3:0]), 
 		 .cpurdata(memmap), 
 		 .cpuwdata(CPU_DOUT[8:0]), 
 		 .memaddr(ADDR[20:16]),
@@ -874,10 +1197,14 @@ module system (
 		.tandy_snd(TANDY_SND),
 		.cdda_l(CDDA_L),
 		.cdda_r(CDDA_R),
+		.sb_pcm(sb_pcm),
 		.opl3left(opl3left),
 		.opl3right(opl3right),
 		.full(sq_full), // when not full, write max 2x1152 16bit samples
 		.dss_full(dss_full),
+`ifdef GW_COVOX_DIRECT
+		.stat_rd(IORQ & CPU_CE & !WR & PARALLEL_PORT_CTL),
+`endif
 		.laudio(LAUDIO),
 		.raudio(RAUDIO),
 		.AUDIO_L(AUD_L),
@@ -897,6 +1224,12 @@ module system (
 		.aout_o(TANDY_SND)
 	);
 
+`ifdef GW_NO_DSP32
+	// JSJ: the Next186-only DSP32 coprocessor is not built (no PC software
+	// uses it). 03DA bit5 keeps reading 1 ("DSP32 halted").
+	assign cpu32_data = 16'h0000;
+	assign cpu32_halt = 1'b1;
+`else
 	DSP32 DSP32_inst
 	(
 		.clkcpu(clk_cpu),
@@ -908,7 +1241,15 @@ module system (
 		.dout(cpu32_data),
 		.halt(cpu32_halt)
 	);
+`endif
 
+`ifdef GW_NO_COM1
+	// JSJ: no COM1 UART (no pins on the Nano 20K). The BIOS leaves the BDA COM1
+	// entry 0, so INT 14h reports a timeout instead of waiting on a missing UART.
+	assign COM1_DOUT = 8'h00;
+	assign I_COM1 = 1'b0;
+	assign TX = 1'b1;
+`else
 	UART_8250 UART(
 		.CLK_18432000(CLK14745600),
 		.RS232_DCE_RXD(RX),
@@ -922,15 +1263,15 @@ module system (
 		.BRShift(COMBRShift),
 		.INT(I_COM1)
     );
+`endif
 
-	reg [7:0] mpu_data;
 	wire [7:0] mpu_uart_data;
 	wire rx_empty, tx_full;
 	reg mpu_read_ack;
 	reg mpu_dumb;
 	wire mpu_cs = MPU_PORT & IORQ & CPU_CE & ~PORT_ADDR[0] & ((!WR & ~mpu_read_ack) | WR);
 
-	gh_uart_16550 #(1'b1) mpu_uart
+	gh_uart_16550 #(1'b1, MPU_BR_DIV) mpu_uart
 	(
 		.clk(clk_cpu),
 		.BR_clk(clk_mpu),
@@ -963,7 +1304,7 @@ module system (
 	wire      jtopl2_cs = IORQ & OPL2_PORT & CPU_CE;
 	reg [7:0] jtopl2_ready;
 
-	assign io_ready = (jtopl2_ready == 0 && TANDY_SND_RDY);
+	assign io_ready = (jtopl2_ready == 0 && TANDY_SND_RDY && !sd_busy);
 
 	always @(posedge clk_cpu) begin
 		if (!rstcount[18])
@@ -1003,7 +1344,7 @@ module system (
 	);
 
 	// adjust for CGA odd/even line addressing mode, add framebuffer start address in physical RAM
-	wire [17:0] vga_ddr_row_col_adr = modecomp[0] ? {5'b10111, modecomp[1] & linecnt[1], linecnt[0], cga_addr[12:2]} : {1'b1, vga_addr[16:13] + (vgatext[1] ? 4'b0111 : 4'b0100), vga_addr[12:0]};
+	assign vga_ddr_row_col_adr = modecomp[0] ? {5'b10111, modecomp[1] & linecnt[1], linecnt[0], cga_addr[12:2]} : {1'b1, vga_addr[16:13] + (vgatext[1] ? 4'b0111 : 4'b0100), vga_addr[12:0]};
 
 	reg nop;
 	reg fifo_fill = 1;
@@ -1026,14 +1367,20 @@ module system (
 		BIOS_data_valid <= BIOS_WR;
 		BIOS_data <= BIOS_DIN;
 
+		cntrl0_src <= 1'b0;
 		if(BIOS_WR) begin
 			cntrl0_user_command_register <= 2'b01;  // write 256 byte BIOS data
+`ifdef GW_DEBUG
+			sdraddr <= BIOS_CLR ? {BIOS_ADDR_X, BIOS_ADDR} >> 1 : BIOS_BASE + (BIOS_ADDR >> 1);
+`else
 			sdraddr <= BIOS_BASE + (BIOS_ADDR >> 1);
+`endif
 		end else if(s_prog_empty & fifo_req) begin
 			cntrl0_user_command_register <= 2'b10;  // read 32 bytes VGA
 			sdraddr <= vga_ddr_row_col_adr;
 		end else if(s_ddr_wr) begin
 			cntrl0_user_command_register <= 2'b01;  // write 256 bytes cache
+			cntrl0_src <= 1'b1;
 			sdraddr <= {cache_hi_addr[18:0], 4'b0000};
 		end else if(s_ddr_rd) begin
 			cntrl0_user_command_register <= 2'b11;  // read 256 bytes cache
@@ -1121,12 +1468,24 @@ module system (
 			if(VGA_FONT_OE) vga_font_counter <= WR && WORD ? {CPU_DOUT[7:0], 4'b0000} : vga_font_counter + 1'b1; 
 			if(WR & SPEAKER_PORT) speaker_on <= CPU_DOUT[1:0];
 		end
-// SD
-		if(CPU_CE) begin
-			SD_CK <= IORQ & INPUT_STATUS_OE & WR & ~WORD;
-			if(IORQ & INPUT_STATUS_OE & WR) begin
-				if(WORD) SD_n_CS <= ~CPU_DOUT[8]; // SD chip select
-				else SDI <= {SDI[6:0], SD_DO};
+// SD (JSJ: SPI bit sequencer, see the SD interface declarations)
+		sd_do_s <= {sd_do_s[0], SD_DO};
+		if(!rstcount[18]) begin
+			sd_busy <= 1'b0; sd_hi <= 1'b0; sd_cnt <= 7'd0; SD_CK <= 1'b0;
+			SD_n_CS <= 1'b1; sd_mosi <= 1'b1; SDI <= 8'hff; sd_fast <= 1'b0;
+		end else begin
+			if(sd_busy) begin
+				if(sd_cnt != 7'd0) sd_cnt <= sd_cnt - 1'd1;
+				else if(!sd_hi) begin sd_hi <= 1'b1; SD_CK <= 1'b1; sd_cnt <= sd_half - 1; end
+				else begin SDI <= {SDI[6:0], sd_do_s[1]}; SD_CK <= 1'b0; sd_hi <= 1'b0; sd_busy <= 1'b0; end
+			end
+			// no request is accepted while sd_busy: io_ready is low, so CPU_CE is low
+			if(IORQ & CPU_CE & INPUT_STATUS_OE & WR) begin
+				if(WORD) begin
+					SD_n_CS <= ~CPU_DOUT[8]; // speed commands also deselect
+					if(CPU_DOUT[15:1] == 15'h2920) sd_fast <= CPU_DOUT[0];
+				end
+				else begin sd_mosi <= CPU_DOUT[7]; sd_busy <= 1'b1; sd_cnt <= sd_half - 1; end
 			end
 		end
 
@@ -1235,4 +1594,19 @@ module system (
 		VGA_BLANK <= ~sdon;
 	end
 	
+`ifdef GW_DEBUG
+	// JSJ: the text the display actually shows. On the first scanline of each
+	// character row, mid-character, store the {attr, char} word the font
+	// lookup is using (fifo_dout) at its cell index (charcount, which the
+	// cursor compare uses on the same clock). Read by gowin/nano20k/uart_dump.v.
+	reg [15:0] scr_grab [0:2047];
+	always @(posedge clk_25) begin
+		if (vgatext_s[1] && displ_on && char_ln == 4'd0 && hcount_pan[2:0] == 3'd3 && charcount < 12'd2000)
+			scr_grab[charcount[10:0]] <= fifo_dout;
+		dbg_scr_q <= scr_grab[dbg_scr_addr];
+	end
+	// JSJ: after the declarations of crw and nop (implicit nets otherwise)
+	assign dbg_sdr = {sys_cmd_ack, crw, sys_rd_data_valid, sys_wr_data_valid, BIOS_WR, nop};
+	assign dbg_port_in = INTA ? {8'h00, PIC_IVECT} : PORT_IN;
+`endif
 endmodule

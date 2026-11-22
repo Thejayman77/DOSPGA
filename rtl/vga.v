@@ -304,13 +304,19 @@ module VGA_SC(
 	wire [2:0]index = addr ? idx_buf : din[2:0];
 	wire [7:0]data = addr ? din[7:0] : din[15:8];
 	reg [7:0]dout1;
-	assign dout = addr ? dout1 : {5'b00000, idx_buf};
+	assign dout = addr ? dout1_s : {5'b00000, idx_buf};
 
+	// JSJ: through mc_slow in MC_CHECK simulations: nano20k.sdc gives
+	// sys_inst/sc/* two cycles (see gowin/sim/mc_slow.v)
+	wire [7:0]dout1_s;
+	wire [6:0]sc_seen;
+`ifdef MC_CHECK
+	mc_slow #(8+7) mcs (.clk(CLK), .raw({dout1, regs[1][3], regs[2][3:0], ~regs[4][2], ~regs[4][3]}), .seen({dout1_s, sc_seen}));
+`else
+	assign {dout1_s, sc_seen} = {dout1, regs[1][3], regs[2][3:0], ~regs[4][2], ~regs[4][3]};
+`endif
 	always @(*) begin
-		half = regs[1][3];
-		wplane = regs[2][3:0];
-		oddeven = ~regs[4][2];
-		planarreq = ~regs[4][3];
+		{half, wplane, oddeven, planarreq} = sc_seen;
 	end
 
 	always @(posedge CLK) begin 

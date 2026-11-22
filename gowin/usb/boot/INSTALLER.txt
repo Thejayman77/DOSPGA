@@ -1,0 +1,45 @@
+FreeDOS 1.4 USB installer test media — 2026-11-18
+
+Source: official FD14-LiteUSB.zip from
+https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/
+Archive SHA256:
+857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b
+
+Prepared files, image, exact preparation script, source files, checksums,
+USB backup and test evidence live in the main repo's ignored run directory:
+gowin/runs/20261118-freedos-installer/
+No upstream binary packages or user's files are committed to this repository.
+
+Uses the already-tested USBBOOT partition and stable-drive-order bootstrap,
+board-tested FreeDOS2046 8086 FAT32 kernel and FreeCOM, plus LiteUSB installer
+and base packages. It boots USB D: beside the current formatted SD C:.
+This is for that existing one-primary-volume-per-disk layout; see README.txt
+for the separate blank-SD/boot-drive issue.
+
+Board compatibility changes to upstream installation media:
+- FDCONFIG/FDAUTO omit HIMEM/XMS/UMB/CD/network drivers and run SETUP.BAT usb.
+- FDITEMP skips optional RAM-drive setup; target-side temporary directory is
+  created through the normal REQUIRED path after disk selection.
+- Both system-transfer calls in FDINS700 use /FORCE:CHS, preventing a FAT32
+  386-only LBA boot sector from being installed on the 186 board.
+- FDINS900 explicitly selects upstream CONFIG.086 and AUTOEXEC.086 templates.
+- FDINS700 skips FDISK /ACTIVATE if /INFO says the target is already active.
+  FDISK /ACTIVATE otherwise tries writing the read-only USB too and fails.
+  This test medium targets the existing formatted, active SD partition.
+- Runtime SYS.COM is the existing FreeDOS2046 version with /FORCE:CHS support.
+
+The installer is interactive. Its installation target is the SD card C:;
+confirming an installation changes that system. Initial boot/menu testing
+can stop at the welcome screen or choose Return to DOS.
+
+Validation: actual BIOS/USB packet model loads this image's exact kernel at
+USB80 and USB81. With USB writes blocked, QEMU completed installation to a
+disposable C: target; target then booted alone to C:. Installed kernel matches
+the board-tested 8086 kernel, VBR code matches upstream 8086 CHS boot32, and
+installed startup selects .086 templates. Physical readback verified all688
+installer files,44 other original files and both boot sectors. USB ejected.
+Physical FPGA confirmed installer startup and Ctrl-Alt-Delete recovery,
+then completed the full installation on 2026-11-18. With USB removed, the
+fresh SD system booted successfully as C:. USB was then reinserted, mounted,
+and confirmed working after SD startup. Installation was slow; no measured
+duration or throughput yet. No flash changes.

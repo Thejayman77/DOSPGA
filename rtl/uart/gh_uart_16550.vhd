@@ -44,7 +44,8 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity gh_uart_16550 is
-	GENERIC (MPU_MODE: std_logic := '0');
+	GENERIC (MPU_MODE: std_logic := '0';
+	         MPU_DIV: integer := 3); -- JSJ: fixed MPU-mode divisor (31250 baud from BR_clk/(2*16*MPU_DIV) with DIV2)
 	port(
 		clk     : in std_logic;
 		BR_clk  : in std_logic;
@@ -719,7 +720,7 @@ u26 : gh_register_ce
 
 ----------------------------------------------------------
 		
-	D16 <= D & D when MPU_MODE = '0' else x"0003";
+	D16 <= D & D when MPU_MODE = '0' else std_logic_vector(to_unsigned(MPU_DIV, 16));
 		
 u27 : gh_baud_rate_gen
 	port map(

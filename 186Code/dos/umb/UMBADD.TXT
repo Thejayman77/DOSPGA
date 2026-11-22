@@ -1,0 +1,7 @@
+
+REM DOSPGA optional upper-memory trial; original menu choices remain intact.
+MENU 3 - FreeDOS with FPGA upper memory (PQ1 test)
+3?DOS=UMB
+3?DOSDATA=UMB
+3?DEVICE=C:\PQMEM\USEUMB.SYS C000-F000
+3?SHELLHIGH=C:\FreeDOS\BIN\COMMAND.COM C:\FreeDOS\BIN /E:1024 /P=C:\FDAUTO.BAT

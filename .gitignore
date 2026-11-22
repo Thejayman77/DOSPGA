@@ -15,3 +15,25 @@ build_id.v
 *.rpt
 *.smsg
 *.summary
+
+# JSJ-DOSPGA Gowin builds
+gowin/*/build/
+gowin/*/impl/
+*.gprj.user
+.DS_Store
+# simulation frame grabs (gowin/sim)
+rtl/*.raw
+gowin/runs/
+# SD card build: downloads and work files (sdcard/mkcard.sh)
+sdcard/downloads/
+sdcard/work/
+# JWasm source and binary (tools/asm/README.md)
+tools/asm/jwasm-src/
+tools/asm/bin/
+# Python bytecode, assembler error logs
+__pycache__/
+*.err
+# Game files are copyrighted: never commit them
+TestGames/
+# DOS bundle output (gowin/usb/dos/make_bundle.sh)
+gowin/usb/dos/bundle/

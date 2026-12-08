@@ -1,0 +1,65 @@
+REVIEW REQUEST 2026-12-01: tangLoader link build stops DOS boot after the kernel's "1"
+
+WHAT WAS ADDED (DOSPGA 1aa590f + follow-up commit; tangLoader 7a83421 + follow-up)
+TL_SHELL=1 build, gowin/rtl/gw_tl_link.v: tangLoader shell (core id 0x05) on
+clk_cpu 40.5 MHz, tl_osd menu window, tl_audio_ctl volume (0x800), pad
+registers 0x020-0x029 from DOSPGA's own USB keyboard, F12 menu key. Changes
+that reach the PC itself:
+- rtl/ddr_186.v: io_ready gains "&& !CPU_PAUSE" (GW_TL_SHELL). io_ready also
+  drives the cache's ext_ready and cache_read_arbiter (SB DMA).
+  CPU_PAUSE = registered core_ctrl[1] from tl_shell (same clk_cpu domain).
+- nano20k_top.v: cpu_reset |= registered core_ctrl[0]; keyboard and mouse
+  report handshakes now pass through gw_tl_link (combinational
+  valid/ready pass-through when the menu is closed); video overlay mux.
+- Port ECh gain shift powers up 0 instead of 2 (audio only).
+- gw_audio_pcm.v: gain multiply (2 DSP MULT18X18) + ramp in the clk_cpu
+  mailbox, three-cycle update instead of two.
+
+SYMPTOM (board)
+Candidate (tangLoader core 3, runs/20261201-tl-osd, FS 5b1008d0...): BIOS
+banner, SD init, "USB boot unavailable; booting SD.", MBR and boot sector
+read OK, FreeDOS kernel prints "1", then nothing. Repeatable on his loads.
+- Accepted build (core 1, no shell) boots fine with the same new S3 firmware.
+- Opening + resuming the menu from the S3 (core_ctrl 6 then 0) does not
+  release it, so it is not a stray pause. The shell answers normally
+  (v4, 40500 kHz, id 0x05); the S3 logged no shell op mismatches.
+- Same RTL with the memory-test BIOS (runs/20261201-tl-osd-memtest, core 4):
+  MEMTEST PASS, 16 iterations. Its layout is NOT identical (1559 of 2147
+  .fs lines differ, sclk Fmax differs) although BSRAM sites are the same.
+
+WHY WE SUSPECT PLACEMENT
+2026-11-14 bring-up saw exactly this: the UPX kernel prints "1" then an INT 6
+loop, from a lane-2 cache bit loss that followed implementation, not RTL
+(memory: bringup-status). Cache lane INS_LOC constraints are applied here
+(posp: CST_BSRAM_R28[7]/R10[7]/R28[6]/R10[6]). This build: logic 19901/20736
+(96%), CLS 10209/10368 (99%, was 95%), BSRAM 34/46, timing clean, CPU Fmax
+44.9 MHz for 40.5 (accepted build 47.8). cache_ctl LUT count moved 813 -> 723,
+but it varies between good builds too (857, 752, 813).
+
+IN FLIGHT
+Build A (DOS BIOS) and B (memory-test BIOS) of a slimmer version: 256x224
+window (tl_osd XS=1), 64-bit report register and press counters removed,
+core_info[15:0] = last OUT 0E0h (memtest result readable through the shell).
+
+PLEASE REVIEW
+1. Is there a functional cause we missed? In particular:
+   a. tl_shell's core_ctrl is "output reg [23:0] core_ctrl = 0"; Gowin warns
+      it ignores initialisers on output ports in SystemVerilog mode (EX2478
+      seen for tl_stream_cdc). Can CPU_PAUSE or the reset bit power up or
+      glitch non-zero?
+   b. io_ready / ext_ready: does adding the pause term to the cache's
+      external-ready path break the earlier "cce = ce & ext_ready" fix
+      (bringup-status, SD sequencer) in any way?
+   c. Keyboard/mouse pass-through (gw_tl_link K_PASS): any handshake hazard
+      with usb_report_cdc / usb_mouse_cdc / usb_legacy_keyboard?
+   d. gw_audio_pcm three-cycle mailbox: any interaction with the CPU side?
+2. If placement is the explanation: is our plan sound? (A/B pairs, read the
+   memtest result through the shell, then a sector-count progress counter in
+   core_info so DOS boot can be judged without visual inspection, and layout variants.)
+   Note the memtest and DOS builds do not share a layout.
+3. Should pause use a different mechanism than io_ready?
+
+Files: gowin/rtl/gw_tl_link.v, gowin/nano20k/nano20k_top.v (search tl_),
+rtl/ddr_186.v (GW_TL_SHELL), gowin/rtl/gw_audio_pcm.v, ROADMAP.txt
+"TANGLOADER LINK"; tangLoader fabric/shell/tl_shell.v, fabric/osd/tl_osd.v,
+main/menu.c, main/osd.c. Sims: gowin/sim/tb_tl_link.v, tb_audio_pcm.v.

@@ -10,14 +10,16 @@ and reads which taps failed. Prints, per kind of logic, STA's needed
 period next to the measured outcome, and the ratio silicon/STA implied by
 the boundary between passing and failing taps.
 Needs pyserial.
+Set DOSPGA_PORT to the debug serial port before running.
 """
+import os
 import re
 import sys
 import time
 
 import serial
 
-PORT = "/dev/cu.usbserial-20250303171"
+PORT = os.environ.get("DOSPGA_PORT", "").strip()
 NAMES = ["A%d" % i for i in range(16)] + ["B%d" % i for i in range(8)] + ["C%d" % i for i in range(6)]
 
 
@@ -53,6 +55,8 @@ def read_status(s, secs):
 
 
 def main():
+    if not PORT:
+        sys.exit("Set DOSPGA_PORT to the debug serial port before running.")
     need, aper = sta_needed(sys.argv[1])
     load = "--load" in sys.argv
     args = [a for a in sys.argv[2:] if a != "--load"]

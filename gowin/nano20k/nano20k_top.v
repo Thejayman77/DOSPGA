@@ -55,6 +55,14 @@ module nano20k_top (
 	output [10:0] O_sdram_addr,
 	output  [1:0] O_sdram_ba,
 	output  [3:0] O_sdram_dqm
+`ifdef GW_TL_SHELL
+	,
+	// GW_JTAG pads for the tangLoader shell: names fixed, no .cst entries
+	input         tck_pad_i,
+	input         tms_pad_i,
+	input         tdi_pad_i,
+	output        tdo_pad_o
+`endif
 );
 	// Clock configs (board results 2026-11-12):
 	//   split 81 / 40.5 (CPU = CLKDIV /2): fails, placement-dependently, while
@@ -87,6 +95,7 @@ module nano20k_top (
 
 	// ---------------- clocks ----------------
 	wire sclk, pclk, vlock;
+	wire clock_ready;
 	wire usb_preclk, clk_usb;
 	rPLL #(
 		.FCLKIN("27"), .DYN_IDIV_SEL("false"), .IDIV_SEL(2),
@@ -102,12 +111,12 @@ module nano20k_top (
 		.CLKOUT(), .LOCK(vlock), .CLKOUTP(), .CLKOUTD(sclk), .CLKOUTD3(usb_preclk)
 	);
 	CLKDIV #(.DIV_MODE("5"), .GSREN("false")) pdiv (
-		.HCLKIN(sclk), .RESETN(vlock), .CALIB(1'b0), .CLKOUT(pclk)
+		.HCLKIN(sclk), .RESETN(clock_ready), .CALIB(1'b0), .CLKOUT(pclk)
 	);
 
 	// Clock-only USB integration: 504/3/3.5 = 48 MHz; video remains 126/5.
 	CLKDIV #(.DIV_MODE("3.5"), .GSREN("false")) udiv (
-		.HCLKIN(usb_preclk), .RESETN(vlock), .CALIB(1'b0), .CLKOUT(clk_usb)
+		.HCLKIN(usb_preclk), .RESETN(clock_ready), .CALIB(1'b0), .CLKOUT(clk_usb)
 	);
 `ifdef GW_USB_PROBE
  wire [7:0] usb_stage,usb_error; wire [63:0] usb_descriptor;
@@ -152,7 +161,7 @@ module nano20k_top (
 	wire clk_sdr, clk_cpu, mlock;
 `ifdef GW_SLOW
 	CLKDIV #(.DIV_MODE("2"), .GSREN("false")) cdiv (
-		.HCLKIN(clk_sdr), .RESETN(mlock), .CALIB(1'b0), .CLKOUT(clk_cpu)
+		.HCLKIN(clk_sdr), .RESETN(clock_ready), .CALIB(1'b0), .CLKOUT(clk_cpu)
 	);
 `else
 	assign clk_cpu = clk_sdr;	// one clock: no CPU<->SDRAM crossing
@@ -200,7 +209,9 @@ module nano20k_top (
 
 	// No COM1 UART in these builds (gw_defines.v GW_NO_COM1): no RS232 clock.
 
-	wire locked = vlock & mlock;
+	// Qualify both PLLs from the independent reference before releasing dividers.
+	tl_pll_qualify qualify(.ref_clk(clk_27), .pll_lock(vlock & mlock), .ready(clock_ready));
+	wire locked = clock_ready;
 `ifdef GW_USB_PROBE
  reg [2:0] led_sent_cpu=0;
  wire led_changed=pc_kbd_leds!=led_sent_cpu;
@@ -214,24 +225,50 @@ module nano20k_top (
  always @(posedge clk_usb)begin
  if(usb_reset_active)usb_kbd_leds<=0;else if(led_usb_valid)usb_kbd_leds<=led_usb_data;
  end
+ // CDC outputs (cdc_*) reach the SoC (pc_*) through the tangLoader link when it is built
+ wire cdc_mouse_valid,cdc_mouse_ready,cdc_report_valid,cdc_report_ready;wire [63:0] cdc_report;
+ wire [23:0] cdc_mouse_report;
  usb_mouse_cdc mouse_cdc(.sclk(clk_usb),.srst(usb_reset_active),.valid(usb_mouse_valid),.data(usb_mouse_report),
- .ready(usb_mouse_ready),.dclk(clk_cpu),.drst(usb_cpu_reset),.dvalid(pc_mouse_valid),.ddata(pc_mouse_report),.dready(pc_mouse_ready));
+ .ready(usb_mouse_ready),.dclk(clk_cpu),.drst(usb_cpu_reset),.dvalid(cdc_mouse_valid),.ddata(cdc_mouse_report),.dready(cdc_mouse_ready));
  usb_report_cdc keyboard_cdc(.sclk(clk_usb),.srst(usb_reset_active),.valid(usb_report_valid),.data(usb_report),
- .ready(usb_report_ready),.dclk(clk_cpu),.drst(usb_cpu_reset),.dvalid(pc_report_valid),.ddata(pc_report),.dready(pc_report_ready));
+ .ready(usb_report_ready),.dclk(clk_cpu),.drst(usb_cpu_reset),.dvalid(cdc_report_valid),.ddata(cdc_report),.dready(cdc_report_ready));
+`endif
+
+	// ---------------- tangLoader link (gowin/rtl/gw_tl_link.v) ----------------
+	wire        tl_reset, tl_pause, tl_menu;
+	wire  [4:0] tl_level;
+	wire [10:0] tl_osd_x;
+	wire  [9:0] tl_osd_y;
+	wire [15:0] tl_osd_color;
+	wire [15:0] tl_diag;	// last OUT 0E0h (memory-test BIOS: 600D pass, 0BAD fail): shell core_info[15:0]
+`ifdef GW_TL_SHELL
+	gw_tl_link #(.CLK_KHZ(CPU_KHZ)) tl (
+		.clk(clk_cpu), .rst(usb_cpu_reset),
+		.tck_pad_i(tck_pad_i), .tms_pad_i(tms_pad_i), .tdi_pad_i(tdi_pad_i), .tdo_pad_o(tdo_pad_o),
+		.kin_valid(cdc_report_valid), .kin_report(cdc_report), .kin_ready(cdc_report_ready),
+		.kout_valid(pc_report_valid), .kout_ready(pc_report_ready), .kout_report(pc_report),
+		.min_valid(cdc_mouse_valid), .min_report(cdc_mouse_report), .min_ready(cdc_mouse_ready),
+		.mout_valid(pc_mouse_valid), .mout_ready(pc_mouse_ready), .mout_report(pc_mouse_report),
+		.pc_reset(tl_reset), .pc_pause(tl_pause), .menu_open(tl_menu), .level(tl_level),
+		.pclk(pclk), .osd_x(tl_osd_x), .osd_y(tl_osd_y), .osd_color(tl_osd_color),
+		.info({16'h0, tl_diag})
+	);
+`else
+	assign tl_reset = 1'b0, tl_pause = 1'b0, tl_menu = 1'b0, tl_level = 5'd24, tl_osd_color = 16'h0, tl_diag = 16'h0;
+`ifdef GW_USB_PROBE
+	assign pc_report_valid = cdc_report_valid, pc_report = cdc_report, cdc_report_ready = pc_report_ready;
+	assign pc_mouse_valid = cdc_mouse_valid, cdc_mouse_ready = pc_mouse_ready, pc_mouse_report = cdc_mouse_report;
+`endif
 `endif
 
 	// ---------------- resets ----------------
-	reg [3:0] vrst_sr = 4'hf;
-	always @(posedge pclk or negedge vlock)
-		if (!vlock) vrst_sr <= 4'hf;
-		else        vrst_sr <= {vrst_sr[2:0], 1'b0};
-	wire vrst = vrst_sr[3];
-
-	reg [3:0] mrst_sr = 4'hf;
-	always @(posedge clk_sdr or negedge locked)
-		if (!locked) mrst_sr <= 4'hf;
-		else         mrst_sr <= {mrst_sr[2:0], 1'b0};
-	wire mrst = mrst_sr[3];
+	wire vrst, mrst, crst;
+	tl_domain_reset #(.HOLD_CYCLES(256)) reset_video(
+		.clk(pclk), .async_reset(!clock_ready), .reset(vrst));
+	tl_domain_reset #(.HOLD_CYCLES(256)) reset_memory(
+		.clk(clk_sdr), .async_reset(!clock_ready), .reset(mrst));
+	tl_domain_reset #(.HOLD_CYCLES(256)) reset_cpu(
+		.clk(clk_cpu), .async_reset(!clock_ready), .reset(crst));
 
 	// ---------------- BIOS loader (clk_sdr) ----------------
 	wire [13:0] bios_addr;
@@ -258,11 +295,15 @@ module nano20k_top (
 	wire      cmd_rst;
 	reg [2:0] key_s = 0, loaded_s = 0, cmd_s = 0;
 	reg       cpu_reset = 1;
-	always @(posedge clk_cpu) begin
-		key_s    <= {key_s[1:0], key_s1};
-		loaded_s <= {loaded_s[1:0], bios_loaded};
-		cmd_s    <= {cmd_s[1:0], cmd_rst};
-		cpu_reset <= key_s[2] | ~loaded_s[2] | ~locked | cmd_s[2];
+	always @(posedge clk_cpu or posedge crst) begin
+		if (crst) begin
+			key_s <= 0; loaded_s <= 0; cmd_s <= 0; cpu_reset <= 1;
+		end else begin
+			key_s    <= {key_s[1:0], key_s1};
+			loaded_s <= {loaded_s[1:0], bios_loaded};
+			cmd_s    <= {cmd_s[1:0], cmd_rst};
+			cpu_reset <= key_s[2] | ~loaded_s[2] | ~locked | cmd_s[2] | tl_reset;
+		end
 	end
 
 	// ---------------- clock enables (as mist/Next186_MiST.sv) ----------------
@@ -294,6 +335,7 @@ module nano20k_top (
 	assign O_sdram_cke = 1'b1;
 
 	wire [15:0] audio_l, audio_r;
+	wire [1:0] audio_shift;	// output gain, port 00ECh
 	wire [5:0] vga_r, vga_g, vga_b;
 	wire       vga_hs, vga_vs, vga_blank, vga_vblank;
 	wire [7:0] soc_led;
@@ -381,6 +423,10 @@ module nano20k_top (
 		.AUD_R(),
 		.LAUDIO(audio_l),
 		.RAUDIO(audio_r),
+		.AUDIO_SHIFT(audio_shift),
+`ifdef GW_TL_SHELL
+		.CPU_PAUSE(tl_pause), .DIAG_E0(tl_diag),
+`endif
 
 `ifdef GW_USB_STORAGE
  .usb_storage_read(usb_storage_read),.usb_storage_write(usb_storage_write),
@@ -444,12 +490,13 @@ module nano20k_top (
 	assign sd_dat3 = sd_cs_n;
 	assign pa_en   = 1'b0; // onboard amplifier stays disabled
 `ifdef GW_AUDIO_TONE
-    gw_audio_tone audio_test(.clk(sclk),.locked(vlock),
+    gw_audio_tone audio_test(.clk(sclk),.locked(clock_ready),
         .bclk(i2s_bclk),.lrclk(i2s_lrclk),.data(i2s_din));
 `elsif GW_AUDIO_PCM
-    gw_audio_pcm audio_output(.clk_audio(sclk),.locked(vlock),
+    gw_audio_pcm #(.CPU_HZ(CPU_KHZ*1000)) audio_output(.clk_audio(sclk),.locked(clock_ready),
         .clk_cpu(clk_cpu),.cpu_reset(cpu_reset),
-        .left_unsigned(audio_l),.right_unsigned(audio_r),
+        .left_unsigned(audio_l),.right_unsigned(audio_r),.gain_shift(audio_shift),
+        .level(tl_level),.pause(tl_pause),
         .bclk(i2s_bclk),.lrclk(i2s_lrclk),.data(i2s_din));
 `else
     assign i2s_bclk=0, i2s_lrclk=0, i2s_din=0;
@@ -736,6 +783,21 @@ module nano20k_top (
 	wire [23:0] selected_rgb = show_tr ? tr_rgb : hud ? hud_rgb : use_soc ? soc_rgb : 24'h000030;
 `endif
 
+	// ---- tangLoader menu window (gw_tl_link / tl_osd): 256 x 224, centred on the
+	// SoC picture; colour arrives two pclk after x/y, so x is given two ahead.
+	reg  [9:0] tl_yoff = 0;
+	reg  [2:0] tl_menu_p = 0;
+	always @(posedge pclk) begin
+		tl_menu_p <= {tl_menu_p[1:0], tl_menu};
+		if (vga_vs && !vs_d) tl_yoff <= vis > 10'd224 ? (vis - 10'd224) >> 1 : 10'd0;
+	end
+	assign tl_osd_x = {1'b0, px} + 11'd2 - 11'd192;	// (640 - 256) / 2
+	assign tl_osd_y = py - tl_yoff;
+	wire        tl_dim = use_soc && tl_menu_p[2];
+	wire [23:0] tl_osd_rgb = {tl_osd_color[4:0], tl_osd_color[4:2], tl_osd_color[9:5], tl_osd_color[9:7],
+	                          tl_osd_color[14:10], tl_osd_color[14:12]};
+	wire [23:0] menu_rgb = !tl_dim ? selected_rgb : tl_osd_color[15] ? tl_osd_rgb :
+	                       {1'b0, selected_rgb[23:17], 1'b0, selected_rgb[15:9], 1'b0, selected_rgb[7:1]};
 `ifdef GW_USB_PROBE
  // Error-only readout: stable bundled context captured after error synchronizes.
  reg [2:0] usb_fault_sync=0;
@@ -750,9 +812,9 @@ module nano20k_top (
  wire [5:0] usb_fault_bit=usb_fault_x[8:3];
  wire usb_fault_pixel=usb_fault_bit<40 && usb_fault_pixels[39-usb_fault_bit];
  wire usb_fault_on=usb_fault_sync[2] && px>=16 && px<336 && py>=vis-24 && py<vis-8;
- wire [23:0] final_rgb=usb_fault_on?(usb_fault_x[2:0]==7?24'h000000:usb_fault_pixel?24'hffff00:24'h303030):selected_rgb;
+ wire [23:0] final_rgb=usb_fault_on?(usb_fault_x[2:0]==7?24'h000000:usb_fault_pixel?24'hffff00:24'h303030):menu_rgb;
 `else
- wire [23:0] final_rgb=selected_rgb;
+ wire [23:0] final_rgb=menu_rgb;
 `endif
 	wire o_de = own ? f_de : de;
 	reg        de_q = 0, hs_q = 1, vs_q = 1;

@@ -85,6 +85,9 @@
 0200h-020fh - joystick port (GPIO) - pullup
 		WORD/BYTE r/w: bits[15:8] = 0 for input, 1 for output, bits[7:0]=data
 
+00EC - JSJ: output gain, write bits1:0 = right shift of the final mix (0=+12dB 1=+6dB 2=0dB default 3=-6dB), saturating;
+		 read = A4h + shift (A4h-A7h; older builds read 00h)
+
 0378 - sound port: 8bit=Covox & DSS compatible, 16bit = stereo L+R - fifo sampled at 44100Hz
 		 bit4 of port 03DA is 1 when the sound queue is full. If it is 0, the queue may accept up to 1152 stereo samples (L + R), so 2304 16bit writes.
 		 (JSJ Gowin builds, GW_SNDFIFO_512: the queue holds 512 samples and bit4 means fewer than 64 free.)
@@ -217,6 +220,11 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	output AUD_R,
 	output [15:0] LAUDIO,
 	output [15:0] RAUDIO,
+	output [1:0] AUDIO_SHIFT,	// JSJ: output gain, port 00ECh (see below)
+`ifdef GW_TL_SHELL
+ input CPU_PAUSE,	// JSJ: tangLoader in-game menu: stall the CPU through io_ready (clk_cpu, registered)
+ output reg [15:0] DIAG_E0 = 16'h0,	// JSJ: last word written to port 00E0h (memory-test BIOS result), shell core_info
+`endif
 `ifdef GW_USB_STORAGE
  output usb_storage_read,usb_storage_write,output [3:0] usb_storage_addr,
  output [15:0] usb_storage_wdata,input [15:0] usb_storage_rdata,
@@ -500,7 +508,13 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	reg [2:0]max_read;
 	reg [4:0]col_counter;
 	wire vga_end_frame = ((vga_ddr_row_count == vblank_start) || (vga_ddr_row_count == vde_adj)) && vde != 0;
-	wire vga_start_fifo = (vcount == vtotal - 1'd1) || vtotal == 0;
+	// H2 (2026-11-22): the frame-start compare used to be combinational on the
+	// clk_25 line counter and sampled straight into clk_sdr, so a counter
+	// transition could glitch it true. Register it in clk_25 (clean level, held
+	// for a whole scan line) and cross with a 2-FF synchronizer. Consumers use
+	// it as a level, so semantics are unchanged; latency +1 pixel clock +1 sdr clock.
+	reg vga_start_fifo_25 = 1'b0;
+	always @(posedge clk_25) vga_start_fifo_25 <= (vcount == vtotal - 1'd1) || vtotal == 0;
 	reg [3:0]vga_repln_count = 0; // repeat line counter
 	reg [7:0]vga_lnbytecount = 0; // line byte count (multiple of 4)
 
@@ -536,6 +550,20 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	wire [15:0]scraddr;
 	reg flash_on;
 	reg [1:0] speaker_on = 0;
+	// JSJ 2026-11-22: master output gain, port 00ECh (R/W, bits 1:0). The final
+	// stage shifts the 18-bit mix right by this amount and saturates to 16 bits:
+	// 0 = +12 dB, 1 = +6 dB, 2 = 0 dB (power-up, the original fixed level), 3 = -6 dB.
+	// tangLoader builds (GW_TL_SHELL): the loader's master volume (gw_audio_pcm
+	// level) is the knob and +12 dB the core's fixed trim: port 00ECh and VOLS.COM
+	// are retired there (the port is not decoded; the shift is 0).
+`ifdef GW_TL_SHELL
+	wire [1:0] audio_shift = 2'd0;
+	always @(posedge clk_cpu) if (IORQ && CPU_CE && WR && PORT_ADDR == 16'h00e0) DIAG_E0 <= CPU_DOUT;
+`else
+	reg [1:0] audio_shift = 2'd2;
+	always @(posedge clk_cpu) if (IORQ && CPU_CE && WR && PORT_ADDR == 16'h00ec) audio_shift <= CPU_DOUT[1:0];
+`endif
+	assign AUDIO_SHIFT = audio_shift;
 	reg [9:0]rNMI = 0;
 	wire [2:0]shift = half_s[1] ? ~hcount_pan[3:1] : ~hcount_pan[2:0];
 	wire [2:0]pxindex = half_s[1] ? (-hcount_pan[3:0]) >> 1 : -hcount_pan[2:0];
@@ -596,7 +624,8 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	reg s_vga_endline;
 	reg s_vga_endscanline = 1'b0;
 	reg s_vga_endframe;
-	reg s_vga_start_fifo;
+	reg s_vga_start_fifo = 1'b0;
+	reg vga_start_fifo_meta = 1'b0; // first synchronizer stage (clk_sdr)
 	reg [23:0]sdraddr;
 	wire [3:0]vga_wplane;
 	wire [1:0]vga_rplane;
@@ -735,6 +764,9 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 							 usb_storage_in[7:0] | wbc_cap_in[7:0] |	// JSJ: GW_WBCHECK capture readout (0 otherwise)
 							 vga_unr_in[7:0] |
 							 ({8{VGA_DAC_OE}} & VGA_DAC_DATA) |
+`ifndef GW_TL_SHELL
+							 ({8{PORT_ADDR == 16'h00ec}} & {6'b101001, audio_shift}) |	// JSJ: output gain, A4h-A7h (signature + shift)
+`endif
 							 ({8{VGA_FONT_OE}}& VGA_FONT_DATA) |
 							 ({8{KB_OE}} & KB_DOUT) |
 							 ({8{SPEAKER_PORT}} & {6'd0, speaker_on}) |
@@ -1304,7 +1336,11 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 	wire      jtopl2_cs = IORQ & OPL2_PORT & CPU_CE;
 	reg [7:0] jtopl2_ready;
 
+`ifdef GW_TL_SHELL
+	assign io_ready = (jtopl2_ready == 0 && TANDY_SND_RDY && !sd_busy && !CPU_PAUSE);
+`else
 	assign io_ready = (jtopl2_ready == 0 && TANDY_SND_RDY && !sd_busy);
+`endif
 
 	always @(posedge clk_cpu) begin
 		if (!rstcount[18])
@@ -1361,7 +1397,8 @@ module system #(parameter AUDIO_CPU_HZ=40500000, parameter MPU_BR_DIV=3) (
 		s_ddr_wr <= ddr_wr;
 		s_vga_endline <= vga_repln_count == replncnt;
 		s_vga_endframe <= vga_end_frame;
-		s_vga_start_fifo <= vga_start_fifo;
+		vga_start_fifo_meta <= vga_start_fifo_25;
+		s_vga_start_fifo <= vga_start_fifo_meta;
 		nop <= sys_cmd_ack == 2'b00;
 
 		BIOS_data_valid <= BIOS_WR;

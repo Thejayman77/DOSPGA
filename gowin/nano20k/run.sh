@@ -13,11 +13,23 @@
 #   EXTRA_SDC=file                append it to the SDC
 #   BUILD=dir                     build somewhere other than gowin/nano20k/build
 #   USB_PIN_TRACE=1               DIAGNOSTIC: USB pin recorder for UOUT -DUSB_PIN_TRACE (1 BSRAM)
+#   TL_SHELL=1                    tangLoader link: shell (core id 0x05), in-game menu,
+#                                 master volume, F12 menu key (gowin/rtl/gw_tl_link.v);
+#                                 needs USB_PROBE=1
+#   TANGLOADER=dir                tangLoader checkout for its fabric/ (default ../tangLoader;
+#                                 the master-volume table is used by every build)
+#   GSC=file                      add a GowinSynthesis constraint file (synthesis attributes,
+#                                 e.g. syn_dspstyle experiments)
+#   SYN_ONLY=1                    synthesis only (no place and route, no bitstream): resources
+#                                 and inference in BUILD/impl/gwsynthesis
 #   BIOS_COM=file                 BIOS image (default 186Code/BIOS/BIOS_JSJ.com, built
 #                                 by tools/asm/build_bios.sh; upstream: BIOS_Next186.com)
 set -e
 if [[ $USB_STORAGE == 1 && $USB_PROBE != 1 ]]; then
  echo "USB_STORAGE requires USB_PROBE=1" >&2; exit 2
+fi
+if [[ $TL_SHELL == 1 && $USB_PROBE != 1 ]]; then
+ echo "TL_SHELL requires USB_PROBE=1 (the menu reads DOSPGA's own USB keyboard)" >&2; exit 2
 fi
 if [[ $AUDIO_PCM == 1 && $AUDIO_TONE == 1 ]]; then
  echo "Choose AUDIO_PCM or AUDIO_TONE" >&2; exit 2
@@ -51,6 +63,9 @@ ROOT=${0:A:h:h:h}
 GOWIN=${GOWIN_EDA:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA}
 IDE=$GOWIN/IDE
 BUILD=${BUILD:-$ROOT/gowin/nano20k/build}
+TL=${TANGLOADER:-$ROOT/../tangLoader}
+TL=${TL:A}
+[[ -f $TL/fabric/shell/tl_shell.v && -f $TL/fabric/audio/tl_audio_gain.v ]] || { echo "tangLoader fabric not found at $TL (set TANGLOADER)" >&2; exit 2; }
 
 rm -rf $BUILD && mkdir -p $BUILD
 cd $BUILD
@@ -105,6 +120,7 @@ fi
 	if [[ $ADDRMIX == 1 ]]; then echo "\`define GW_MTADDRMIX"; fi
 	if [[ $ALTERNATE == 1 ]]; then echo "\`define GW_MTALTERNATE"; fi
 	if [[ $DIAG37125 == 1 ]]; then echo "\`define GW_DIAG37125"; fi
+	if [[ $TL_SHELL == 1 ]]; then echo '`define GW_TL_SHELL'; echo "\`define TL_FONT_HEX \"$TL/fabric/osd/font8x16.hex\""; fi
 } > gw_init.v
 # Clock constraints for the chosen config: in nano20k.sdc the split-clock
 # lines are commented out with an @SPLIT tag, and each single-clock line
@@ -147,11 +163,14 @@ export DYLD_LIBRARY_PATH=$IDE/lib DYLD_FRAMEWORK_PATH=$IDE/lib
 # into a copy of the script.
 sed -e "s#\$root/gowin/nano20k/build/#$BUILD/#g" $ROOT/gowin/nano20k/nano20k.tcl > nano20k.tcl
 if [[ -n $PLACE ]]; then sed -i '' "s/^set_option -place_option .*/set_option -place_option $PLACE/" nano20k.tcl; fi
+if [[ -n $GSC ]]; then cp $GSC extra.gsc; { grep -v '^run ' nano20k.tcl; echo "add_file -type gsc $BUILD/extra.gsc"; grep '^run ' nano20k.tcl; } > nano20k.tcl.new; mv nano20k.tcl.new nano20k.tcl; fi
+if [[ $SYN_ONLY == 1 ]]; then sed -i '' 's/^run all$/run syn/' nano20k.tcl; grep -q '^run syn$' nano20k.tcl; fi
 if [[ -n $ROUTE ]]; then sed -i '' "s/^set_option -route_option .*/set_option -route_option $ROUTE/" nano20k.tcl; fi
-$IDE/bin/gw_sh nano20k.tcl $ROOT 2>&1 | tee gw_sh.log
+$IDE/bin/gw_sh nano20k.tcl $ROOT $TL ${TL_SHELL:-0} 2>&1 | tee gw_sh.log
 GW_RC=${pipestatus[1]}; echo "gw_sh exit status $GW_RC" | tee -a gw_sh.log
 (( GW_RC == 0 )) || exit $GW_RC
 
+if [[ $SYN_ONLY == 1 ]]; then exit 0; fi
 FS=$BUILD/impl/pnr/nano20k.fs
 [[ -f $FS ]] || { echo "no bitstream: $FS"; exit 1; }
 if [[ $1 == load ]]; then

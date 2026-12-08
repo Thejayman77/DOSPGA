@@ -37,3 +37,6 @@ __pycache__/
 TestGames/
 # DOS bundle output (gowin/usb/dos/make_bundle.sh)
 gowin/usb/dos/bundle/
+
+# Local accepted-image archive / generated simulation output
+/gowin/reference/20261207-shared-reset/

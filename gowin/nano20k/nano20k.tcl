@@ -1,5 +1,8 @@
-# gw_sh script for the Tang Nano 20K board top. Argument: repository root.
+# gw_sh script for the Tang Nano 20K board top. Arguments: repository root,
+# tangLoader root, 1 for the tangLoader link (TL_SHELL).
 set root [lindex $argv 0]
+set tl [lindex $argv 1]
+set tl_shell [lindex $argv 2]
 
 set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18 -device_version C
 
@@ -19,6 +22,18 @@ add_file -type verilog $root/gowin/rtl/gw_cache_shadow.v
 add_file -type verilog $root/gowin/rtl/gw_wbcheck.v	;# used with GW_WBCHECK only
 add_file -type verilog $root/gowin/rtl/gw_dvi_tx.v
 
+# tangLoader platform fabric (../tangLoader): the master-volume table always;
+# the shell, menu window, volume register and hotkey with TL_SHELL
+add_file -type verilog $tl/fabric/audio/tl_audio_gain.v
+add_file -type verilog $tl/fabric/reset/tl_reset.v
+if {$tl_shell == 1} {
+ foreach f {fabric/shell/tl_shell.v fabric/shell/tl_stream_cdc.v fabric/osd/tl_osd.v
+            fabric/audio/tl_audio_ctl.v fabric/hotkeys/tl_hotkeys.v} {
+  add_file -type verilog $tl/$f
+ }
+ add_file -type verilog $root/gowin/rtl/gw_tl_link.v
+}
+
 # USB host sources, pinned upstream versions (see gowin/usb/README.md).
 foreach f [concat [glob $root/gowin/usb/vendor/host/*.v] [glob $root/gowin/usb/vendor/phy/*.v] [glob $root/gowin/usb/rtl/*.v]] {
  add_file -type verilog $f
@@ -32,6 +47,9 @@ foreach f [concat [glob $root/rtl/*.v] [glob $root/rtl/*.sv] [glob $root/rtl/Nex
 		add_file -type verilog $f
 	}
 }
+# jtopl (upstream, unchanged). gowin/rtl/gw_jtopl_sh.v (block-RAM delay lines)
+# is a rejected experiment kept as evidence (resource pass, step 2): to
+# reconsider it, skip jtopl_sh.v and jtopl_sh_rst.v here and add that file.
 foreach f [glob $root/rtl/jtopl/hdl/jtopl*.v] {
 	if {![string match *jtopll* $f]} { add_file -type verilog $f }
 }

@@ -27,6 +27,7 @@
 #   BUSLOG=1: print every bus entry after the last CPU reset as BUS lines)
 set -e
 ROOT=${0:A:h:h:h}
+TL=${TANGLOADER:-$ROOT/../tangLoader}
 B=${BUILD:-$ROOT/gowin/nano20k/build}
 OBJ=${SIM_OBJ:-${TMPDIR:-/tmp}/vl_nano20k}
 skip=(DE2-115Main.v sdram.v cache.v sr_font.v DAC_SRAM.v instrmem.v datamem16.v q16.v sndfifo.v fifo.v qdsp.v)
@@ -39,7 +40,7 @@ NOCLR=-DSIM_NO_RAM_CLEAR; if [[ -n $RAMCLR ]]; then NOCLR=; fi
 verilator --binary --timing -j ${JOBS:-2} -O2 --x-initial 0 --x-assign 0 -Wno-fatal -Wno-lint -Wno-style \
 	-Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-INITIALDLY -Wno-COMBDLY -Wno-BLKANDNBLK -Wno-TIMESCALEMOD \
 	--top-module tb $NOCLR ${SLOW:+-DGW_SLOW} ${NO_S2:+-DTB_NO_S2} ${CMD:+-DTB_CMD} ${MC_CHECK:+-DMC_CHECK} ${MC_MODE:+-DMC_$MC_MODE} ${RAMLOG:+-DRAMLOG} ${MC_PROBE:+-DMC_PROBE} ${CC_EVENTS:+-DCC_EVENTS} ${SPI_CHECK:+-DSPI_CHECK} ${SDRST:+-DSPI_RST_TEST} ${SDMODEL:+-DSD_INIT_MODEL} ${SDFAST:+-DSIM_SD_FAST} ${MTINJECT:+-DMT_INJECT} ${WBCHECK:+-DGW_WBCHECK} ${WBPATH:+-DGW_WBPATH} ${CAPINJ:+-DSIM_CAPINJ} ${PIX_PH:+-DPIX_PH=$PIX_PH} -DSIM_NS=${1:-8000000} -DSNAP_FRAME=${2:-20} -I$ROOT/rtl --Mdir $OBJ -o tb \
-	$ROOT/gowin/rtl/gw_defines.v $B/gw_init.v \
+	$TL/fabric/reset/tl_reset.v $ROOT/gowin/rtl/gw_defines.v $B/gw_init.v \
 	$ROOT/gowin/rtl/gw_ram.v $ROOT/gowin/rtl/gw_cache_shadow.v $ROOT/gowin/rtl/gw_fifo.v $ROOT/gowin/rtl/gw_sdram32.v $ROOT/gowin/rtl/gw_wbpath.v $ROOT/gowin/rtl/gw_wbcheck.v $ROOT/gowin/rtl/gw_fail_report.v $ROOT/gowin/rtl/gw_memtest_writecheck.v $ROOT/gowin/rtl/gw_dvi_tx.v \
 	$files $ROOT/gowin/nano20k/bus_trace.v $ROOT/gowin/nano20k/uart_dump.v $ROOT/gowin/nano20k/nano20k_top.v \
 	$ROOT/gowin/sim/mc_slow.v $ROOT/gowin/sim/gowin_prims_sim.v $ROOT/gowin/sim/sdram_model.v $ROOT/gowin/sim/tb_nano20k.v

@@ -1,0 +1,9 @@
+# Four 8x8 supplements for missing CP437 mappings.
+# Copyright (C) 2026 JSJ Designs LLC. SPDX-License-Identifier: CC0-1.0
+# Dedicated to the public domain under CC0 1.0.
+# Sun, house and bullet: original geometric drawings.
+# Reversed not: mirror of Unscii U+00AC, with identical vertical placement.
+263C:002A1C361C2A0000
+2302:00183C6666427E00
+2310:007E606000000000
+2219:0000001818000000

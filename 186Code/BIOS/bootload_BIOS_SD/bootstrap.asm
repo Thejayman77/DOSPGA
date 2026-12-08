@@ -36,6 +36,8 @@
  
 ; -----------------------------------------------------------------------
 
+; Modified by JSJ Designs LLC, 2026-12-07: explicit CMP AL, CH encoding
+; permits a byte-identical cache image with JWasm; instruction unchanged.
 ; Additional Comments: 
 ; Assembled with MASM v6.14.8444
 ; No hardware resources are required for the bootstrap ROM, I use only the initial value of the cache memory
@@ -255,7 +257,7 @@ dlybit:
 		sub		cx, 0a5bh  ;  (full bit)
 dly1:
 		in		al, 40h
-		cmp		al, ch
+		db      038h, 0e8h ; CMP AL, CH: retain the original MASM encoding
 		in		al, 40h
 		jnz		dly1
 		ret

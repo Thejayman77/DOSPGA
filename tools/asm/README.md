@@ -23,3 +23,16 @@ JWasm as `3A /r` with the operands swapped in ModRM. They are the same
 instruction, with the same flags and the same length. JWasm also warns about 6
 text macros used before their definition, which changes no bytes. The original
 binary stays in the repo as the reference.
+
+## Cache bootstrap
+
+`python3 tools/asm/build_bootstrap.py` regenerates `rtl/cache_bootload.mif`
+from the LGPL-2.1-or-later `bootload_BIOS_SD/bootstrap.asm` using the same
+JWasm installation. `--check` verifies the checked-in MIF without writing.
+The assembler emits a 1280-byte COM image; its first 256 padding bytes are
+removed to obtain the 1024-byte reset bootstrap. The remaining cache words
+are explicitly zero-filled. One CMP uses explicit original encoding bytes
+to reproduce the inherited MASM output exactly. All 4096 MIF words and the
+four 2048-byte lanes consumed by the Gowin build match the previous image.
+The MIF is emitted by our Python tool; it contains no vendor tool notice.
+The full bootstrap license is in `docs/licenses/LGPL-2.1.txt`.

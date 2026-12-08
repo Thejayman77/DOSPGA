@@ -11,8 +11,30 @@ SoC by Nicolae Dumitrache and its
 extended and fixed for the Tang Nano 20K by JSJ Designs LLC. The build story
 is on the [project blog](https://jsj-designs.com/blogiary/project/the-dos-box/).
 
-**Status: v0.1.0, first public release.** It runs the games listed below daily
-on the developer's board. Expect rough edges outside that set.
+Two editions:
+
+- **[Standalone DOSPGA v0.1.0](https://github.com/Thejayman77/DOSPGA/releases/tag/v0.1.0)**:
+  DOSPGA alone in the Nano's flash. The programming and card instructions in
+  this document below describe it.
+- **[DOSPGA with tangLoader](https://github.com/Thejayman77/tangLoader/releases)**
+  (tag `tangloader-v1.0.0`): one core among NES, Atari 2600, CoCo 2 and arcade
+  cores, chosen from tangLoader's TV menu, with shared USB input, volume and the
+  in-game menu. Install it with tangLoader's release pack and its
+  `docs/INSTALL.txt`.
+
+It runs the games listed below daily on the developer's board. Expect rough
+edges outside that set.
+
+## DOSPGA with tangLoader
+
+tangLoader's menu is the FPGA flash boot default. DOSPGA is uploaded to a
+nonzero core slot (slot 1 in the release pack) with System `DOSPGA`, and
+started from the TV menu. Do not use "Make core 0 + default" on DOSPGA.
+Moving from standalone v0.1.0: keep your DOS card; DOSPGA uses the same card
+layout. The standalone programming steps below do not apply to this edition;
+follow tangLoader's `docs/INSTALL.txt`, `docs/UPDATE.txt` and
+`docs/RECOVERY.txt`. The build uses a sibling tangLoader checkout for shared
+blocks (`gowin/nano20k`).
 
 ## Features
 
@@ -57,12 +79,12 @@ drive.
 
 ## Known limitations
 
-- **USB hot-swap:** changing the flash drive while DOS runs is not reliable
-  yet. Mount after boot and reboot before swapping drives.
-- **USB memory use:** `MOUNTR` loads the USB driver (about 46 KB) into
-  conventional memory until the next reboot. Large games such as Space Quest
-  IV then report too little memory: copy the game to C:, reboot, and play
-  without the USB drive mounted.
+- **USB hot-swap:** you can swap the flash drive at the DOS prompt while it is
+  mounted; the next access sees the new drive. Close files before pulling it.
+- **USB memory use:** `MOUNTR` loads the USB driver (about 46 KB) into upper
+  memory, so games keep their conventional memory with the drive mounted. This
+  needs boot menu 1 (upper memory). In safe mode (menu 2) the driver loads low
+  and large games such as Space Quest IV may report too little memory.
 - **USB topology:** devices must sit behind one full-speed-capable hub. Direct
   connection, nested hubs and low-speed devices behind the hub are not
   supported in the release build. One flash drive is used at a time.
@@ -76,7 +98,8 @@ drive.
 
 - Sipeed Tang Nano 20K.
 - HDMI display and cable.
-- microSD card, 8 GB or larger.
+- microSD card with at least 8,589,934,592 bytes (the card image's size;
+  some cards sold as "8 GB" are smaller, so use 16 GB or larger).
 - **Audio:** MAX98357A I2S amplifier module and a speaker.
 
   | Board pin | MAX98357A |
@@ -112,7 +135,9 @@ All pin assignments are in `gowin/nano20k/nano20k.cst`.
 
 2. **Prepare the SD card.** In a clone of this repository, build the card
    image with `sdcard/mkcard.sh` (see `sdcard/README.md`) and write it to the
-   card. The script downloads FreeDOS and the other parts it needs. The card
+   card. It needs QEMU, mtools, NASM and JWasm (built once, as in
+   `tools/asm/README.md`). The script downloads FreeDOS and the other parts it
+   needs. The card
    holds FreeDOS, the `C:\DOSPGA` files and the memory setup described below.
 
    With your own FreeDOS install instead, unzip the release's

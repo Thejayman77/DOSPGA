@@ -474,8 +474,8 @@ nomousemsg:
 		int     19h
 
 msgmouse    db 'PS2 Mouse detected', 13, 10, 0        
-bioscont    db 13, 10, 'CPU: 80186 50Mhz (50MIPS, 100Mhz 32bit bus)', 13, 10
-            db 'RAM: 32MB SDR 100Mhz 16bit', 13, 10
+bioscont    db 13, 10, 'CPU: 80186-compatible 40.5MHz', 13, 10
+            db 'RAM: 8MiB SDRAM (640KB conventional)', 13, 10
             db 'Cache: 8KB, 4-way, 128x64 bytes data/inst', 13, 10
 			db 'HD0: ', 0
 

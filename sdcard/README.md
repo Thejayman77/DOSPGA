@@ -1,6 +1,9 @@
 # SD card image
 
-`mkcard.sh` builds `work/card.img`. The image is an MBR disk with one active
+`mkcard.sh` builds `work/card.img`, 8,589,934,592 bytes: the card must hold at
+least that (some cards sold as "8 GB" are smaller). Tools: QEMU, mtools, NASM
+and JWasm (built once, `tools/asm/README.md`), plus an internet connection the
+first time. The image is an MBR disk with one active
 FAT32 partition of 8 GB, with 32 KB clusters. It holds FreeDOS set up for the
 Next186's 80186 CPU:
 

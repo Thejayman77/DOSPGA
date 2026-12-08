@@ -3,8 +3,9 @@
 The normal Next186 BIOS left F000:FA6E–FE6D zero-filled. Legacy software
 can read the first 128 CGA 8×8 glyphs directly at that address, rather than
 querying INT 10h. BIOS_JSJ.asm now reserves that location for these glyphs.
-The font comes unchanged from FONT8.BIN in the existing
-186Code/dos/font-BIOS16k.zip archive. The legacy copy remains at FA6E; the graphics font now has a separate full
+The font now uses native Unscii regular plus original CC0 symbol supplements;
+see `186Code/BIOS/fonts/README.txt` for source, licenses and regeneration.
+The legacy copy remains at FA6E; the graphics font has a separate full
 256-glyph table inside the loaded BIOS.
 MEMTEST diagnostic images omit this addition because they use the space for
 instrumentation and are not game-running BIOS images.

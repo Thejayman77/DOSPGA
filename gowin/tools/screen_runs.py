@@ -6,6 +6,8 @@ bridge going silent).
 
   screen_runs.py RUN_DIR N [command ...]     e.g. ... 6 J "M 003F4" "W D81E" "P 3F0"
 
+Set DOSPGA_PORT to the debug serial port before running.
+
 Writes RUN_DIR/screen-k.txt, trace-k.txt (if the trace froze) and prints a
 one-line verdict per load: CLEAN (all 25 rows received, the BIOS banner and
 the "No boot device" line present, no row of '0's), INVALID (an incomplete
@@ -19,7 +21,7 @@ import time
 
 import serial
 
-PORT = "/dev/cu.usbserial-20250303171"
+PORT = os.environ.get("DOSPGA_PORT", "").strip()
 PROG = "/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/Programmer/bin"
 ENTRY = re.compile(r"E ([0-9A-F]{3}) ([0-9A-F]) ([0-9A-F]{6}) ([0-9A-F]{8}) ?(\*)?")
 
@@ -31,6 +33,8 @@ def load(fs):
 
 
 def main():
+    if not PORT:
+        sys.exit("Set DOSPGA_PORT to the debug serial port before running.")
     run, n, cmds = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
     fs = os.path.join(run, "nano20k.fs")
     for k in range(1, n + 1):
